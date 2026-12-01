@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="152 152 720 720">
+  <!-- page: white sheet, slate outline, folded top-right corner. The artwork is ~664 x 694, so the viewBox is cropped to 720 x 720: ~3% margin all round (a taskbar icon must fill its cell) -->
+  <g stroke="#3B4A63" stroke-width="30" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M250 180 H624 L774 330 V844 H250 Z" fill="#FFFFFF"/>
+    <path d="M624 180 V330 H774" fill="#E8EEFB"/>
+  </g>
+  <!-- red label running through the page and sticking out on both sides, with widely spaced white lettering -->
+  <rect x="180" y="370" width="664" height="210" rx="32" fill="#E5322D"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="36" stroke-linejoin="round" transform="translate(-5 0)">
+    <path d="M304 545 V405 H344 A40 40 0 0 1 344 485 H304"/>
+    <path d="M480 405 V545 H490 A70 70 0 0 0 490 405 Z"/>
+    <path d="M656 545 V405 H731 M656 475 H716"/>
+  </g>
+  <!-- horizontal arrow directly under the label -->
+  <g fill="#2F6FED" stroke="#2F6FED" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M300 700 H640" fill="none" stroke-width="52"/>
+    <path d="M628 638 L736 700 L628 762 Z" stroke-width="16"/>
+  </g>
+</svg>

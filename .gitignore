@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+output/
+packaging/build/
+packaging/dist/
+*.zip
+*.dmg
+*.sha256
+.backup/

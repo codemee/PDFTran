@@ -1,0 +1,309 @@
+# PDFTran
+
+[繁體中文](https://github.com/codemee/PDFTran/blob/main/README.md) | **English**
+
+Translate text-based PDFs into **Traditional Chinese AsciiDoc**, and review them side by side: original PDF page on the left, translation on the right.
+
+![Side-by-side view](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/main.png)
+
+## Features
+
+| Feature | Description |
+|---|---|
+| Page-by-page | Each page is translated together with the **previous page's source and translation** for continuity |
+| Cross-page paragraphs | A last paragraph that obviously doesn't end is **merged into the next page's request**; the result belongs to the page where it starts; this also works when a figure, its caption or a footnote follows the unfinished paragraph |
+| Glossary | Key terms are collected while translating; edit them and only the affected pages are re-translated |
+| Page rows | **One page per row**: that page's PDF on the left, its translation on the right, **same height** and top-aligned; scrolling or paging moves both together (a long translation scrolls inside its card) |
+| Graphical editor | Edit a page's translation **WYSIWYG** (headings, paragraphs, lists, bold / italic / code / links), or switch to AsciiDoc source; manual edits are flagged "edited" |
+| AsciiDoc output | Source pages are marked with `// @page N` comments, usable by any AsciiDoc tool |
+| Picture extraction | **Pictures in the PDF (photos, screenshots, illustrations) are extracted** and placed in the translation where they were in the original; preview, export and backups carry them along |
+| LaTeX formula preview | Maths (LaTeX) in the translation is **drawn as typeset formulas**, inline and display, offline |
+| Export | One click exports the translation as a **PDF with bookmarks and page numbers**, an **ePUB** that e-readers can reflow, or the raw **AsciiDoc** |
+| Resume | Re-open later and continue from the first unfinished page |
+
+## Install
+
+**Download (no Python needed)**: get it from [Releases](https://github.com/codemee/PDFTran/releases) — Windows: `PDFTran-vX.Y.Z-windows-x64.zip`, extract and run `PDFTran.exe`; macOS (Apple silicon): `PDFTran-vX.Y.Z-macos-arm64.dmg`, drag PDFTran into Applications (unsigned: right-click → Open the first time).
+
+**Run from source** — requires [uv](https://docs.astral.sh/uv/), Python 3.12+, and an [Anthropic API key](https://console.anthropic.com/).
+
+```powershell
+uv sync
+```
+
+Enter the API key with the **API key** button (the key icon, top right) in the UI, or set the `ANTHROPIC_API_KEY` environment variable beforehand.
+
+## Usage
+
+### 1. Start the UI
+
+```powershell
+uv run pdftran serve
+```
+
+Your browser opens <http://127.0.0.1:8765/>.
+
+### Desktop app mode
+
+If you'd rather not use a browser, run it in an embedded window (pywebview); or use the packaged `PDFTran.exe` (see [packaging notes](https://github.com/codemee/PDFTran/blob/main/docs/en/windows-packaging.md)):
+
+```powershell
+uv sync --extra desktop
+uv run pdftran
+# or: uv run pdftran-app (same thing)
+```
+
+- Same UI as the web version; data lives in the same per-user folder.
+- Only one window at a time; launching again says it is already running.
+- On Windows the window has **no system title bar**: the top toolbar doubles as the title bar, with minimize / maximize / close at the top right; empty space drags, a double-click maximizes, all edges resize, and Windows 11 Snap Layouts work (details in the [title-bar notes](https://github.com/codemee/PDFTran/blob/main/docs/en/windows-titlebar.md)). Add `--native-titlebar` to get the system title bar.
+- `pdftran --version` prints the version; `pdftran serve` is browser mode.
+- Data that earlier builds kept in `%APPDATA%\PDFTran` is **copied** to the new place on first launch (the old copy is not deleted).
+- Windows needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (built into Windows 11).
+
+### 2. Toolbar
+
+![Toolbar](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/toolbar.png)
+
+Buttons are icons only: **hover an icon to see its label** (tooltip). Each function sits where it belongs:
+
+| Where | Icon | Function |
+|---|---|---|
+| Top left | Document plus | Open PDF (creates a new project) |
+| | Box with a down arrow (into the box) | **Import project**: pick a project `.zip` exported elsewhere |
+| | Box with an up arrow (out of the box) | **Export project**: back up the current project as a `.zip` (greyed out with no project open) |
+| | Trash can | **Remove project**: delete the current project (greyed out while translating) |
+| The *original PDF* row | Play | Start / continue translating; becomes `Re-translate all` (a refresh icon) when everything is done; both states have no fill, like the other buttons |
+| | Square | Stop (only while translating) |
+| | Refresh (orange icon) | Re-translate affected pages (appears after a glossary edit; the corner number = pages) |
+| | Image (toggle) | Attach the whole page picture when translating (off by default; a light-blue fill when on; costs more, see below) |
+| | Book | Glossary |
+| | ◀ ▶ and "page N / M" | Paging (at the right of that column) |
+| The *translation* row | A−　14　A+ | **Font size of the translation** (11–28 px); click the number to reset to the default 14; the setting is remembered |
+| | Down arrow | Export to PDF / ePUB / AsciiDoc (only once everything is translated) |
+| Top right | Key | API key (the model can also be changed in its dialog); the dot in its corner: green = set, red = not set |
+
+The font size applies to both the viewer and the graphical editor; headings scale with it.
+### Pictures
+
+![Pictures in the translation](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/figures.png)
+
+When a PDF is opened, the **pictures** on its pages are saved as files; while translating, a picture marker stands where each one was, so the translation shows the picture at the same place, and its caption is translated and follows it.
+
+| Item | Details |
+|---|---|
+| What is extracted | Raster pictures: photos, screenshots, scanned illustrations, charts embedded as pictures |
+| Vector figures | Figures drawn with lines and text (flowcharts, network diagrams, function plots…): when one sits **right next to a caption** ("Figure 1-2 …", "圖 1-2 …", below or above it) it is extracted together with its labels and saved as an **SVG vector figure** (no blur when enlarged; the text in it is turned into paths, so no fonts are needed) |
+| Text in a figure | The text in a figure ("Input layer", "Bias"…) is **taken out and translated**, and shown as a table under the figure (see below); the figure itself is not changed |
+| What is not | Tiny pictures (icons, bullets, rules), page-sized backgrounds, logos repeated on every page, pictures in the header / footer area; tables and shaded text boxes (handled as ordinary text) |
+| Text in a picture | Short labels inside a picture (axis ticks, legends) are not translated as separate text; the picture is shown as it is. The caption ("Figure 1.7 …") is ordinary text and is translated |
+| Where they live | The project's `images/` folder (raster `p002-1.png` = page 2, first picture; vector `p002-v1.svg`); the translation refers to them as `image::images/p002-v1.svg[圖片]` |
+| Export | **PDF and ePUB** include them (ePUB keeps the SVG as vector; the PDF draws the SVG as a picture at 3× its size); **AsciiDoc** becomes a `.zip` (the `.adoc` plus `images/`) when there are pictures, otherwise they would be lost; **Export project** packs them too |
+| Editing | In the graphical editor a picture block shows as the picture (click to edit its source); deleting that line removes the picture |
+
+- **The table of a figure's text**:
+
+  ![A figure and its text](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/figure-text.png)
+
+  - After the picture line the source carries the text inside the figure that needs translating; the model translates it and the program lays it out as an "original | translation" table: **when the caption follows the figure directly the table goes after the caption**, otherwise right under the figure.
+  - Numbers, units, plain symbols and variable names (x₀, w₁, z, +) are not listed; with nothing to translate there is no table.
+  - It is an ordinary AsciiDoc table, so you can edit the translations in the editor; PDF and ePUB exports have it too.
+  - Text in a raster picture (a photo, a screenshot) is handled when it is part of the PDF's text layer; **pixel text inside an image (a scan) is not**, since there is no text to take.
+- **Vector figures are recognised by their caption**: a figure drawn by a plotting or diagram tool is not a picture in the PDF but a pile of drawing commands, which the program cannot tell from a table or a shaded text box; so only drawings that are "right next to a caption and contain no running text" count as a figure. **A vector figure without a caption is not extracted** (its text is translated as usual, the drawing does not appear in the translation); for such pages switch on "**attach the whole page picture**" or add the figure by hand in the editor. A paragraph that merely mentions a figure ("Figure 1-7 shows …") is not taken for a caption.
+- **Figure and table size**: figures **scale with the font size** (A− / A＋); next to it two sliders set the **figure zoom** (a multiplier on top of the font-based size) and the **table font** (50%-150%; tables are already a little smaller than body text with tighter cells). Click the percentage to reset to 100%; the settings are remembered.
+- **Figure zoom window**: **click a figure** to open a zoom window - ＋ / − or Ctrl+wheel to zoom, drag to pan, "100%" to fit the window, Esc to close.
+- **Old projects get their pictures automatically**: pictures are extracted by scanning the whole PDF when a project is created (a PDF is opened); a project made before this feature, or before a later improvement of the detection (e.g. before vector figures), is **scanned once the first time it is opened**; the status bar tells you how many pictures were added; a vector figure an earlier version saved as a PNG is **replaced by an SVG**, other pictures a page already has are left alone. **Translating the text in a figure needs the model, so an old page gets its table only when that page is translated again**. On pages already translated the picture goes before the caption **with the same number** ("圖 1-2" for "Figure 1-2"), else before the first figure caption, else at the end of the page; fix the position with ↑ ↓ in the graphical editor. When you re-translate later, pictures are placed by their position in the original. Importing a project file exported by an older version works the same way.
+- **Page planning of old projects**: older versions only checked the last block of a page for an unfinished paragraph, so a figure, caption or footnote after it hid the problem and the sentence was cut in two at the page end. For such an old project, "**re-translate all**" first **re-plans the pages** (the glossary is kept; the old translations are replaced anyway); translating only the missing pages leaves the plan alone.
+
+### Maths (LaTeX)
+
+![Formula preview](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/math.png)
+
+LaTeX formulas in the translation are drawn with the bundled [KaTeX](https://katex.org/) (no network needed). While translating, the model writes formulas in the AsciiDoc syntax below, and you can type them yourself when editing:
+
+| Kind | Syntax | Example |
+|---|---|---|
+| Inline | `latexmath:[formula]` (`stem:[formula]` works too) | `latexmath:[E = mc^2]` |
+| Display (own line) | a `[latexmath]` block between `++++` lines | below |
+
+```asciidoc
+[latexmath]
+++++
+\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}
+++++
+```
+
+- Formulas extracted from a PDF are often loose symbols; the model rebuilds them as LaTeX from context and keeps the original text when unsure. **Turning on "attach the whole page picture"** helps a lot, since the model can see the formula.
+- A bad formula shows its faulty part in red and never breaks the page; `\(…\)` inside code blocks or inline code is not treated as maths.
+- **Editor**: display formulas are drawn live (click to edit the source); inline formulas inside a paragraph show as `latexmath:[…]` source while editing and become formulas in the viewer once saved.
+- **Export**: ePUB embeds MathML (readers that support it draw formulas); PDF cannot typeset formulas yet, so it shows the LaTeX source (purple monospace).
+
+### Status bar
+
+The **status bar** at the bottom of the window shows the result of operations and the current progress:
+
+![Status bar](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/statusbar.png)
+
+| Colour | When | Examples |
+|---|---|---|
+| Grey (normal) | No message | "demo · 3 / 3 pages translated"; "Ready" before a PDF is open |
+| Blue (working) | Busy; the dot pulses | "Uploading and parsing the PDF…", "Translating page 2… (1 / 3 done)" |
+| Green (success) | An action finished; fades after 10 s | "Exported as PDF: …", "Translation finished, 3 pages — ready to export", "Saved changes to page N" |
+| Blue (notice) | A result worth noticing; fades after 12 s | "Glossary saved; 3 pages marked as stale", "Translation stopped" |
+| Red (error) | Something failed; **stays** until dismissed | "Page 3 failed: …" — close it with the ✕ at the right |
+
+### Animations while translating
+
+![Translating](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/translating.png)
+
+| When | What you see |
+|---|---|
+| After pressing *Start translating* and before the first page begins (connecting to the model takes a moment) | A **"Starting translation…"** card at the top (a spinner); the play button turns into a spinner and the status bar says "Starting translation…"; the card goes away when the first page begins |
+| A page is **being translated** | A **semi-transparent overlay on BOTH the PDF page and its translation card**, with a single scan line sweeping top to bottom (no other horizontal or flashing effects); the card's outline turns blue |
+| At the same time | A message **"Translating page N…"** stays fixed in the **middle of the window**; you see it wherever you have scrolled, and **clicking it jumps to that page** (the same message in the status bar is clickable too) |
+
+![The message stays in the middle when scrolled to another page](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/translating-scrolled.png)
+| It moves to the next page | The overlay follows to the next page and the previous one disappears |
+| The status bar | Reads **"Translating page N… (done / total)"**; **click that message to scroll to the page being translated** |
+
+If the system is set to *reduce motion*, the scan line and the pulsing are turned off, leaving a static overlay and a slowly turning spinner.
+
+### 3. Workflow
+
+| Step | Action |
+|---|---|
+| ① | Click **Open PDF** (the document-plus icon) in the toolbar and pick a file |
+| ② | Click **Start translating** (the play icon); finished pages appear on the right immediately |
+| ③ | Each PDF page and its translation form one row and scroll together; page with the **◀ ▶** buttons or **PageUp / PageDown** (**Home / End** for first/last); scrolling snaps to page tops |
+| ④ | Want to fix it yourself? Click **編輯** (Edit) on that page to open the graphical editor (below), **儲存** (Save, or Ctrl+S); **取消** discards |
+| ④′ | Not happy with a page? Click its **重譯此頁** (Re-translate); the next page becomes "stale" because its previous-page context changed |
+| ⑤ | Click **Glossary** (the book icon), edit and save; pages containing the changed terms become stale, then click **Re-translate affected pages** (the orange refresh icon; the number in its corner is the page count) |
+
+#### Editing notes
+
+![Graphical editor](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/gedit.png)
+
+| Action | How |
+|---|---|
+| Edit text | Click into a heading / paragraph / list item and type |
+| Bold, italic, inline code, link | Select text, then **B**, **I**, **</>**, **🔗** at the top (Ctrl+B / Ctrl+I work too) |
+| Split a paragraph | Press Enter in it; the text after the caret becomes a new paragraph |
+| Lists | Enter adds an item; Enter on an empty item leaves the list |
+| Change block type | Hover a block and use the dropdown at its top right: paragraph / heading 2–4 / list / numbered list |
+| Move, delete a block | **↑ ↓ 🗑** at the block's top right |
+| Add a block | **＋ paragraph / heading / list / code** at the bottom |
+| Code, tables, admonitions, … | Shown rendered; **click** to edit the source, **完成** (Done) to collapse |
+| Switch to source | **原始碼** (Source) at the top; **圖形** (Graphical) to come back |
+
+> Blocks you didn't touch are written back **verbatim**, so the graphical editor can't damage your existing AsciiDoc.
+
+- In the editor, paragraphs after `// @span N-M` continue from this page onto the next; keep that marker. Deleting it removes that carried paragraph.
+- A manually edited page shows **已編輯** (edited); its text becomes the *previous-page translation* context for the following page when that is translated.
+- **重譯此頁** on an edited page asks first, because re-translation overwrites your edits.
+- Editing and saving are disabled while a translation is running.
+
+### 4. Glossary
+
+The model reports key terms while translating and they are added automatically. You can edit, add, or delete them:
+
+![Glossary](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/glossary.png)
+
+- Terms you edit or add are **locked**; the model never changes them back.
+- After saving, pages whose source contains the term are marked stale:
+
+![Stale pages](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/stale.png)
+
+### 5. Importing, exporting and removing projects
+
+The three buttons right of *Open PDF* in the top bar manage the **whole project** (not to be confused with the next section, which exports only the translation):
+
+| Button | What it does | Notes |
+|---|---|---|
+| **Export project** | Packs the current project into `<name>.pdftran.zip` | Holds the source PDF copy, translation, glossary and progress; for **backups** or **moving to another computer**. No API key or settings inside |
+| **Import project** | Reads such a `.zip` back as a new project | **Never overwrites** an existing project: a clashing name gets `-2`, `-3`; for a project exported mid-translation, the page that was running goes back to "pending" so you can carry on |
+| **Remove project** | Deletes the current project | Asks first; **cannot be undone** (your original PDF file is untouched — the project holds only a copy); not possible while translating, stop first |
+
+- A wrong file (not exported by PDFTran, missing parts, page count not matching the saved state…) is reported in red in the status bar, and no half-made project is left behind.
+- The desktop app opens a "Save as" window for the export; browser mode just downloads.
+- Want a copy before removing? Press **Export project** first, and import it whenever you need it back.
+
+### 6. Export the translation (PDF / ePUB / AsciiDoc)
+
+Click the **down arrow** (Export) in the *translation* row and pick a format:
+
+![Export dialog](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/export.png)
+
+| Format | Good for | Content |
+|---|---|---|
+| **PDF** | Printing, sharing, reading as is | A4; a title page, **bookmarks** (by heading level) and page numbers; the Chinese font is embedded, so it looks right on any device |
+| **ePUB** | Phones, e-readers | One file per top-level section (`==`), with a table of contents; the reader controls font and layout |
+| **AsciiDoc** | Further work in other AsciiDoc tools (Asciidoctor, editors, version control) | The project's own `.adoc`, **keeping the `// @page N` markers**; the same content as at the moment of export. With pictures it becomes a `.zip` (the `.adoc` plus `images/`) |
+
+The `.adoc` normally lives in `%LOCALAPPDATA%\PDFTran\projects\<project>\<project>.adoc` (see *Output* below); this option just saves a copy wherever you like.
+
+- The desktop app opens a "Save as" window; browser mode just downloads. The default name is the PDF's name.
+- The button works only **once every page is translated** (it is greyed out while translating or when pages are still missing). Pages marked "stale" after a glossary edit still export with their current translation.
+- Edits you haven't **saved** are not included (the dialog warns about that too); save first, then export.
+- The content is the translation as you see it (including your manual edits); tables, code blocks, lists, bold / italic and so on are kept.
+- PDF and ePUB carry no `// @page N` markers; export AsciiDoc if you need them.
+
+### 7. Command line (no UI)
+
+```powershell
+uv run pdftran translate doc.pdf            # whole document; re-run to resume
+uv run pdftran translate doc.pdf --model claude-sonnet-5-5
+```
+
+## Output
+
+All data lives in the **per-user data folder** (Windows: `%LOCALAPPDATA%\PDFTran`; macOS: `~/Library/Application Support/PDFTran`; Linux: `~/.local/share/PDFTran`); results are in `projects/<name>/`:
+
+| File | Content |
+|---|---|
+| `<name>.adoc` | Translation (AsciiDoc) |
+| `glossary.json` | Glossary |
+| `state.json` | Progress and per-page data (for resuming) |
+| `source.pdf` | Copy of the source PDF |
+| `images/` | Pictures extracted from the PDF (the folder is absent when there are none) |
+
+Source pages are marked with comments:
+
+```asciidoc
+// @page 5
+
+== Scheduling
+...
+
+// @span 5-6        <- this paragraph starts on page 5 and continues on page 6
+
+The scheduler watches for newly created Pods...
+```
+
+## Settings
+
+| Item | How |
+|---|---|
+| API key, model | the **API key** button (key icon, top right; see below), or env var `ANTHROPIC_API_KEY` |
+| Model | env var `PDFTRAN_MODEL` (default `claude-sonnet-5-5`) or `translate --model` |
+| Data folder | env var `PDFTRAN_DATA_DIR`, or `uv run pdftran --data-dir D:\out serve` |
+| Port | `serve --port 9000` |
+| Try the UI without API calls | set `PDFTRAN_FAKE=1` (placeholder text instead of real translation) |
+
+![Settings](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/settings.png)
+
+- The key is stored in the **OS credential store** (Windows Credential Manager / macOS Keychain / Linux Secret Service) and reused on the next launch; it is **never** written to project files or `settings.json`.
+- **清除金鑰** (Clear key) also deletes it from the credential store.
+- If no credential store is available (e.g. headless Linux), the key only lives in memory for that run, and the settings dialog says so.
+- **Model list**: once you type or paste a key, PDFTran asks Anthropic which **models that key can use** and offers them in a dropdown (the saved model is pre-selected). A wrong key is reported at once ("invalid key or no permission"), so you can check a key before saving it. The refresh icon fetches the list again. If the list can't be fetched, or you want a model that isn't listed, choose "Other" and type the model name.
+- **Attach the whole page picture when translating** (**off** by default): click the **image icon** next to the translation tools in the *original PDF* row to switch it on or off (it gets a light-blue fill when on); no need to open the settings dialog. Normally only the **text** extracted from the PDF is sent to the model; when on, each page also carries its picture (a JPEG, long edge 1400 px) so the model can judge table structure, multi-column reading order, which caption belongs to which figure, and code indentation. The text stays the **source of truth**: words that appear only in the picture are not translated. The cost: about 2,000 more input tokens per page, and it is somewhat slower. Useful for table-heavy or complex layouts; the setting is read each time you press Start.
+- Clicking Start without a key opens the settings dialog automatically; the small dot on the settings icon is green when ready and red when no key is set.
+
+## Limitations
+
+- **Text-based PDFs** only (scanned files need OCR first).
+- Text inside images is not translated; vector figures without a caption are not extracted (see *Pictures* above); complex multi-column layouts follow PyMuPDF's reading order.
+
+## More docs
+
+- [Design notes (technical details)](https://github.com/codemee/PDFTran/blob/main/docs/en/design.md)
+
+

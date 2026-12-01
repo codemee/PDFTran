@@ -1,0 +1,357 @@
+"""FastAPI app: upload PDFs, run translation, serve the side-by-side viewer."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import mimetypes
+import os
+import threading
+import zipfile
+from pathlib import Path
+from typing import Callable
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import archive, credentials, export
+from .pipeline import Project, list_projects, slugify
+from .translate import DEFAULT_MODEL, ClaudeTranslator, DemoTranslator, Translator
+
+mimetypes.add_type("text/javascript", ".mjs")  # Windows registry may map it to text/plain
+STATIC = Path(__file__).parent / "static"
+DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE = 14, 11, 28
+
+
+IMAGE_ZOOM = (0.5, 2.5)
+TABLE_ZOOM = (0.5, 1.5)
+
+
+def _clamp_zoom(value, lo: float, hi: float) -> float | None:
+    """A usable zoom factor (figures / tables), or None (= use the default of 1)."""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return None
+    return None if v != v else round(max(lo, min(hi, v)), 2)
+
+
+def _clamp_font(value) -> int | None:
+    """A usable translation font size in px, or None (= use the default)."""
+    try:
+        n = round(float(value))
+    except (TypeError, ValueError):
+        return None
+    return max(MIN_FONT_SIZE, min(MAX_FONT_SIZE, n))
+
+
+def list_models(api_key: str) -> list[dict]:
+    """The models this API key can use (newest first, as the API returns them)."""
+    import anthropic
+
+    client = anthropic.Anthropic(api_key=api_key)
+    return [{"id": m.id, "name": getattr(m, "display_name", None) or m.id} for m in client.models.list(limit=100)]
+
+
+def create_app(
+    data_dir: Path,
+    translator_factory: Callable[[], Translator] | None = None,
+    token: str | None = None,
+    models_lister: Callable[[str], list[dict]] | None = None,
+) -> FastAPI:
+    """`data_dir` is the per-user data folder: `projects/` and `settings.json` live inside it."""
+    data_dir = Path(data_dir)
+    root = data_dir / "projects"
+    root.mkdir(parents=True, exist_ok=True)
+    settings_file = data_dir / "settings.json"
+    demo = bool(os.environ.get("PDFTRAN_FAKE"))
+    # settings.json holds preferences only (model name, translation font size). The API key lives in the OS
+    # credential store (never in a plain file); if none is available it stays in memory for this session.
+    settings: dict = {"api_key": None if demo else credentials.load_key(), "model": None, "font_size": None, "page_images": False, "image_zoom": None, "table_zoom": None}
+    key_persisted = bool(settings["api_key"])
+    try:
+        saved = json.loads(settings_file.read_text(encoding="utf-8"))
+        settings["model"] = saved.get("model") or None
+        settings["font_size"] = _clamp_font(saved.get("font_size"))
+        settings["page_images"] = saved.get("page_images") is True
+        settings["image_zoom"] = _clamp_zoom(saved.get("image_zoom"), *IMAGE_ZOOM)
+        settings["table_zoom"] = _clamp_zoom(saved.get("table_zoom"), *TABLE_ZOOM)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+    def save_prefs() -> None:
+        settings_file.write_text(
+            json.dumps(
+                {k: settings[k] for k in ("model", "font_size", "page_images", "image_zoom", "table_zoom")},
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+
+    def default_factory() -> Translator:
+        if demo:
+            return DemoTranslator()
+        key = settings["api_key"] or os.environ.get("ANTHROPIC_API_KEY")
+        if not key:
+            raise RuntimeError("尚未設定 API 金鑰，請按上方「設定」輸入")
+        import anthropic
+
+        return ClaudeTranslator(model=settings["model"], client=anthropic.Anthropic(api_key=key))
+
+    factory = translator_factory or default_factory
+    projects: dict[str, Project] = {}
+    app = FastAPI(title="PDFTran")
+
+    if token:
+        # Desktop mode: other local programs must not be able to drive the API. The window opens
+        # `/?token=<random per launch>`, which sets a SameSite=Strict cookie; everything else needs it.
+        cookie_name = "pdftran_token"
+
+        @app.middleware("http")
+        async def require_token(request: Request, call_next):
+            if request.query_params.get("token") == token:
+                resp = RedirectResponse(request.url.path or "/")
+                resp.set_cookie(cookie_name, token, httponly=True, samesite="strict")
+                return resp
+            if request.cookies.get(cookie_name) != token:
+                return PlainTextResponse("Unauthorized", status_code=401)
+            return await call_next(request)
+
+    @app.get("/api/settings")
+    def settings_get():
+        source = "ui" if settings["api_key"] else ("env" if os.environ.get("ANTHROPIC_API_KEY") else None)
+        return {
+            "demo": demo,
+            "has_key": source is not None,
+            "key_source": source,
+            "key_persisted": key_persisted,  # False = only kept in memory (no credential store available)
+            "model": settings["model"] or os.environ.get("PDFTRAN_MODEL") or DEFAULT_MODEL,
+            "font_size": settings["font_size"] or DEFAULT_FONT_SIZE,  # translation text size in px
+            "image_zoom": settings["image_zoom"] or 1.0,  # multiplier on top of the font-size scaling of figures
+            "table_zoom": settings["table_zoom"] or 1.0,  # … and of tables
+            "page_images": settings["page_images"],  # also send each page's picture to the model (off by default)
+        }
+
+    @app.put("/api/settings")
+    def settings_put(body: dict):
+        nonlocal key_persisted
+        if "api_key" in body:  # empty string clears the stored key
+            key = (body["api_key"] or "").strip() or None
+            settings["api_key"] = key
+            if key:
+                key_persisted = credentials.save_key(key)
+            else:
+                credentials.delete_key()
+                key_persisted = False
+        if "model" in body:
+            settings["model"] = (body["model"] or "").strip() or None
+            save_prefs()
+        if "font_size" in body:
+            settings["font_size"] = _clamp_font(body["font_size"])
+            save_prefs()
+        for key, (lo, hi) in (("image_zoom", IMAGE_ZOOM), ("table_zoom", TABLE_ZOOM)):
+            if key in body:
+                settings[key] = _clamp_zoom(body[key], lo, hi)
+                save_prefs()
+        if "page_images" in body:
+            settings["page_images"] = body["page_images"] is True  # anything but a real true means off
+            save_prefs()
+        return settings_get()
+
+    @app.post("/api/models")
+    def models_get(body: dict | None = None):
+        """The models available to an API key: the key typed in the dialog (so it can be checked before saving),
+        otherwise the stored one. The key is only used for this one request and is never stored here."""
+        current = settings["model"] or os.environ.get("PDFTRAN_MODEL") or DEFAULT_MODEL
+        if demo:
+            return {"models": [{"id": DEFAULT_MODEL, "name": "Claude Sonnet 5.5（示範）"}], "current": current}
+        key = ((body or {}).get("api_key") or "").strip() or settings["api_key"] or os.environ.get("ANTHROPIC_API_KEY")
+        if not key:
+            raise HTTPException(400, "尚未設定 API 金鑰")
+        try:
+            items = (models_lister or list_models)(key)
+        except Exception as e:  # noqa: BLE001 - report it to the dialog instead of a 500
+            status = getattr(e, "status_code", None)
+            if status in (401, 403) or type(e).__name__ == "AuthenticationError":
+                raise HTTPException(401, "金鑰無效或沒有權限") from e
+            raise HTTPException(502, f"無法取得模型清單：{e}") from e
+        return {"models": items, "current": current}
+
+    def get(pid: str) -> Project:
+        if pid not in projects:
+            if pid not in list_projects(root):
+                raise HTTPException(404, "找不到專案")
+            projects[pid] = Project.load(root, pid)
+        return projects[pid]
+
+    @app.get("/api/projects")
+    def projects_list():
+        out = []
+        for pid in list_projects(root):
+            p = get(pid)
+            done = sum(1 for x in p.pages if x["status"] == "done")
+            out.append({"id": pid, "source_name": p.state["source_name"], "pages": len(p.pages), "done": done})
+        return out
+
+    @app.put("/api/projects")
+    async def project_upload(request: Request, name: str = "document.pdf"):
+        data = await request.body()
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(400, "不是有效的 PDF 檔")
+        pid = slugify(name)
+        base, i = pid, 2
+        while pid in list_projects(root):
+            pid, i = f"{base}-{i}", i + 1
+        try:
+            projects[pid] = await asyncio.to_thread(Project.create, root, pid, data, Path(name).stem)
+        except Exception as e:  # noqa: BLE001
+            raise HTTPException(400, f"無法解析 PDF：{e}") from e
+        return projects[pid].summary()
+
+    @app.post("/api/projects/import")
+    async def project_import(request: Request):
+        """Body: a .zip made by "export project". Creates a new project (never overwrites an existing one)."""
+        data = await request.body()
+        try:
+            proj = await asyncio.to_thread(archive.unpack, root, data)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        projects[proj.id] = proj
+        return proj.summary()
+
+    @app.get("/api/projects/{pid}/archive")
+    async def project_archive(pid: str):
+        return Response(await asyncio.to_thread(archive.pack, get(pid)), media_type="application/zip")
+
+    @app.delete("/api/projects/{pid}")
+    def project_delete(pid: str):
+        p = get(pid)
+        if p.running:
+            raise HTTPException(409, "翻譯進行中，請先停止再移除")
+        with p.lock:
+            try:
+                archive.delete(root, pid)
+            except OSError as e:
+                raise HTTPException(500, f"無法刪除專案資料夾：{e}") from e
+            projects.pop(pid, None)
+        return {"deleted": pid}
+
+    @app.get("/api/projects/{pid}")
+    async def project_info(pid: str):
+        p = get(pid)
+        upgraded = await asyncio.to_thread(p.upgrade_images)  # an old project gets its pictures the first time it is opened
+        return {**p.summary(), "glossary": p.state["glossary"], "upgraded": upgraded}
+
+    @app.get("/api/projects/{pid}/pdf")
+    def project_pdf(pid: str):
+        return FileResponse(get(pid).pdf_path, media_type="application/pdf")
+
+    @app.get("/api/projects/{pid}/adoc")
+    def project_adoc(pid: str):
+        p = get(pid)
+        return PlainTextResponse(
+            (p.dir / f"{pid}.adoc").read_text(encoding="utf-8"), headers={"X-Version": str(p.version)}
+        )
+
+    @app.get("/api/projects/{pid}/images/{name}")
+    def project_image(pid: str, name: str):
+        """A picture extracted from the PDF (shown in the viewer, exported with the translation)."""
+        path = get(pid).dir / "images" / name
+        if not archive.IMAGE_NAME.fullmatch(name) or not path.is_file():
+            raise HTTPException(404, "找不到圖片")
+        kind = {"png": "image/png", "jpg": "image/jpeg", "svg": "image/svg+xml"}[name.rsplit(".", 1)[1]]
+        # an SVG opened on its own must not be able to run anything, whatever file it is (imported projects)
+        headers = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "X-Content-Type-Options": "nosniff"}
+        return FileResponse(path, media_type=kind, headers=headers)
+
+    @app.get("/api/projects/{pid}/adoc-bundle")
+    def project_adoc_bundle(pid: str):
+        """The .adoc plus its images/ folder as a zip (an .adoc alone would lose its pictures)."""
+        p = get(pid)
+        buf = io.BytesIO()
+        with p.lock, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(p.dir / f"{pid}.adoc", f"{pid}.adoc")
+            for img in sorted((p.dir / "images").glob("*")) if (p.dir / "images").is_dir() else []:
+                if archive.IMAGE_NAME.fullmatch(img.name):
+                    z.write(img, f"images/{img.name}")
+        return Response(buf.getvalue(), media_type="application/zip")
+
+    @app.post("/api/projects/{pid}/export/{fmt}")
+    async def project_export(pid: str, fmt: str, body: dict):
+        """The page sends the rendered chapters (see export.py); the reply is the finished PDF / ePUB file."""
+        p = get(pid)
+        if fmt not in ("pdf", "epub"):
+            raise HTTPException(404, "不支援的匯出格式")
+        title = str(body.get("title") or pid).strip()
+        try:
+            chapters = export.parse_chapters(body.get("chapters"))
+            build = export.build_pdf if fmt == "pdf" else export.build_epub
+            data = await asyncio.to_thread(build, title, chapters, images_dir=p.dir / "images")
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        media = "application/pdf" if fmt == "pdf" else "application/epub+zip"
+        return Response(data, media_type=media)
+
+    @app.post("/api/projects/{pid}/translate")
+    async def translate(pid: str, body: dict | None = None):
+        p = get(pid)
+        if p.running:
+            raise HTTPException(409, "翻譯進行中")
+        which = (body or {}).get("pages", "pending")
+        try:
+            translator = factory()
+        except Exception as e:  # noqa: BLE001 - e.g. missing API key
+            raise HTTPException(400, str(e)) from e
+        await asyncio.to_thread(p.upgrade_images)  # (normally done when the project was opened)
+        threading.Thread(target=p.run, args=(translator, which, settings["page_images"]), daemon=True).start()
+        return {"started": True, "pages": p.todo(which)}
+
+    @app.get("/api/projects/{pid}/pages/{n}")
+    def page_get(pid: str, n: int):
+        p = get(pid)
+        if not 1 <= n <= len(p.pages):
+            raise HTTPException(404, "沒有這一頁")
+        return {"n": n, "text": p.page_text(n)}
+
+    @app.put("/api/projects/{pid}/pages/{n}")
+    def page_put(pid: str, n: int, body: dict):
+        p = get(pid)
+        if not 1 <= n <= len(p.pages):
+            raise HTTPException(404, "沒有這一頁")
+        if p.running:
+            raise HTTPException(409, "翻譯進行中，請稍後再儲存修改")
+        p.edit_page(n, str(body.get("text", "")))
+        return {"n": n, "text": p.page_text(n)}
+
+    @app.post("/api/projects/{pid}/stop")
+    def stop(pid: str):
+        get(pid).stop_flag = True
+        return {"ok": True}
+
+    @app.put("/api/projects/{pid}/glossary")
+    def glossary_put(pid: str, terms: list[dict]):
+        p = get(pid)
+        if p.running:
+            raise HTTPException(409, "翻譯進行中，請稍後再修改術語表")
+        stale = p.update_glossary(terms)
+        return {"glossary": p.state["glossary"], "stale": stale}
+
+    @app.get("/api/projects/{pid}/events")
+    async def events(pid: str, request: Request):
+        p = get(pid)
+
+        async def gen():
+            last = None
+            while not await request.is_disconnected():
+                if p.version != last:
+                    last = p.version
+                    yield f"data: {json.dumps(p.summary(), ensure_ascii=False)}\n\n"
+                await asyncio.sleep(0.2)
+
+        return StreamingResponse(gen(), media_type="text/event-stream")
+
+    app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
+    return app
+

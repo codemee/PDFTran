@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#3F7BFF"/>
+      <stop offset="1" stop-color="#1B3FB8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- app tile -->
+  <rect x="24" y="24" width="976" height="976" rx="220" fill="url(#tile)"/>
+
+  <!-- document with folded corner -->
+  <g stroke-linejoin="round">
+    <path d="M200 130 H540 L690 280 V760 H200 Z" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="24"/>
+    <path d="M540 130 V280 H690 Z" fill="#C9D6F5" stroke="#C9D6F5" stroke-width="24"/>
+  </g>
+  <!-- faint text lines -->
+  <g stroke="#D5DCEC" stroke-width="22" stroke-linecap="round">
+    <path d="M260 215 H440"/>
+    <path d="M260 290 H440"/>
+    <path d="M260 655 H560"/>
+  </g>
+
+  <!-- red PDF badge -->
+  <rect x="150" y="400" width="420" height="190" rx="30" fill="#E5322D"/>
+  <g fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linejoin="round">
+    <!-- P -->
+    <path d="M205 548 V452 H240 A30 30 0 0 1 240 512 H205"/>
+    <!-- D -->
+    <path d="M318 452 V548 H345 A48 48 0 0 0 345 452 Z"/>
+    <!-- F -->
+    <path d="M442 548 V452 H510 M442 500 H495"/>
+  </g>
+
+  <!-- right-angle arrow: down, then right (no outline; a soft shadow keeps it apart from the page) -->
+  <g fill="none" stroke-linejoin="miter" stroke-miterlimit="10">
+    <path d="M628 626 V846 H796" stroke="#0F2A86" stroke-opacity="0.35" stroke-width="72" transform="translate(10 12)"/>
+    <path d="M770 766 L900 846 L770 926 Z" fill="#0F2A86" fill-opacity="0.35" stroke="#0F2A86" stroke-opacity="0.35" stroke-width="20" transform="translate(10 12)"/>
+    <path d="M628 626 V846 H800" stroke="#FFB020" stroke-width="72"/>
+    <path d="M770 766 L900 846 L770 926 Z" fill="#FFB020" stroke="#FFB020" stroke-width="20" stroke-linejoin="miter"/>
+  </g>
+</svg>

@@ -1,0 +1,54 @@
+[project]
+name = "pdftran"
+version = "0.2.0"
+description = "PDF to Traditional Chinese AsciiDoc translator with side-by-side viewer"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{ name = "codemee" }]
+keywords = ["pdf", "translation", "claude", "asciidoc", "traditional-chinese", "bilingual"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Web Environment",
+    "Intended Audience :: End Users/Desktop",
+    "Natural Language :: Chinese (Traditional)",
+    "Programming Language :: Python :: 3",
+    "Topic :: Text Processing :: Linguistic",
+]
+requires-python = ">=3.12"
+dependencies = [
+    "anthropic>=2.14.0",
+    "fastapi>=0.165.0",
+    "fonttools>=4.69.1",
+    "keyring>=25.7.0",
+    "pymupdf>=2.2",
+    "uvicorn>=0.55.0",
+]
+
+[project.scripts]
+pdftran = "pdftran.cli:main"
+pdftran-app = "pdftran.desktop:main"
+
+[project.urls]
+Homepage = "https://github.com/codemee/PDFTran"
+Repository = "https://github.com/codemee/PDFTran"
+Issues = "https://github.com/codemee/PDFTran/issues"
+
+[project.optional-dependencies]
+desktop = [
+    "pywebview>=6.2.1",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[build-system]
+requires = ["uv_build>=0.13.9,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "httpx>=0.29.0",
+    "pyinstaller>=6.22.3",
+    "pytest>=9.2.0",
+]

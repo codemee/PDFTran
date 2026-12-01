@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>PDFTran</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" type="image/svg+xml" href="logo/pdftran.svg">
+<link rel="stylesheet" href="vendor/katex/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!-- icon set (24x24, stroke style); buttons reference them with <use href="#i-…"> -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-file-plus" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 12v6"/><path d="M9 15h6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.8v14.4a.6.6 0 0 0 .9.5l11.6-7.2a.6.6 0 0 0 0-1L7.9 4.3a.6.6 0 0 0-.9.5z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M9 7h7"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><path d="m21 2-9.6 9.6"/><circle cx="7.5" cy="15.5" r="5.5"/><path d="m15.5 7.5 3 3L22 7l-3-3"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-font-down" viewBox="0 0 24 24"><path d="M2 19 8 5l6 14"/><path d="M4.5 14h7"/><path d="M17 12h5"/></symbol>
+  <symbol id="i-font-up" viewBox="0 0 24 24"><path d="M2 19 8 5l6 14"/><path d="M4.5 14h7"/><path d="M17 12h5"/><path d="M19.5 9.5v5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></symbol>
+  <!-- a pair: the same box, the arrow goes in (import) or out (export) -->
+  <symbol id="i-archive-in" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M12 10v8"/><path d="m9 15 3 3 3-3"/></symbol>
+  <symbol id="i-archive-out" viewBox="0 0 24 24"><rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M12 18v-8"/><path d="m9 13 3-3 3 3"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6"/><path d="M14 11v6"/></symbol>
+  <symbol id="i-table" viewBox="0 0 24 24"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M12 3v18"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+</svg>
+<header id="topbar">
+  <strong class="brand"><img src="logo/pdftran.svg" alt="" width="34" height="34">PDFTran</strong>
+  <select id="project" aria-label="專案"></select>
+  <label class="ib" data-tip="開啟 PDF（建立新專案）"><svg class="ic"><use href="#i-file-plus"/></svg><input id="upload" type="file" accept="application/pdf" hidden></label>
+  <span class="sep"></span>
+  <label class="ib" id="btn-import" data-tip="匯入專案（PDFTran 匯出的 .zip）"><svg class="ic"><use href="#i-archive-in"/></svg><input id="import-file" type="file" accept=".zip,application/zip" hidden></label>
+  <button class="ib" id="btn-proj-export" data-tip="匯出專案（備份成 .zip）" aria-label="匯出專案" disabled><svg class="ic"><use href="#i-archive-out"/></svg></button>
+  <button class="ib danger" id="btn-proj-delete" data-tip="移除專案" aria-label="移除專案" disabled><svg class="ic"><use href="#i-trash"/></svg></button>
+  <span class="sep grow"></span><!-- empty toolbar space: drags the window (desktop app) -->
+  <button class="ib" id="btn-settings" data-tip="API 金鑰" aria-label="API 金鑰"><svg class="ic"><use href="#i-key"/></svg><span id="key-state" class="dot"></span></button>
+  <!-- window buttons: only the frameless desktop window shows them (enabled by desktop.js) -->
+  <div id="win-ctrls" hidden>
+    <button id="win-min" type="button" data-tip="最小化" aria-label="最小化"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><path d="M1.5 6h9"/></svg></button>
+    <button id="win-max" type="button" data-state="max" aria-label="最大化">
+      <svg class="i-max" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.8" y="1.8" width="8.4" height="8.4" rx="1"/></svg>
+      <svg class="i-restore" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" aria-hidden="true"><rect x="1.8" y="3.8" width="6.4" height="6.4" rx="1"/><path d="M3.8 3.8V2.8a1 1 0 0 1 1-1h5.4a1 1 0 0 1 1 1v5.4a1 1 0 0 1-1 1H8.2"/></svg>
+    </button>
+    <button id="win-close" type="button" data-tip="關閉" aria-label="關閉"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" aria-hidden="true"><path d="M2 2l8 8M10 2l-8 8"/></svg></button>
+  </div>
+</header>
+<!-- edge handles for resizing (a frameless window has no system border): desktop app only, hidden while maximized -->
+<div id="resize-handles" hidden aria-hidden="true">
+  <i data-edge="n"></i><i data-edge="s"></i><i data-edge="e"></i><i data-edge="w"></i>
+  <i data-edge="ne"></i><i data-edge="nw"></i><i data-edge="se"></i><i data-edge="sw"></i>
+</div>
+<!-- these live in the column headers of #rows (app.js moves them there): translation tools + pager under "原文 PDF", font size + progress under the translation column -->
+<div id="holder" hidden>
+  <span id="tools">
+    <button class="ib" id="btn-run" data-tip="開始翻譯" aria-label="開始翻譯" disabled><svg class="ic"><use href="#i-play"/></svg></button>
+    <button class="ib" id="btn-stop" data-tip="停止" aria-label="停止" hidden><svg class="ic"><use href="#i-stop"/></svg></button>
+    <button class="ib warn" id="btn-stale" data-tip="重新翻譯受影響頁" aria-label="重新翻譯受影響頁" hidden><svg class="ic"><use href="#i-refresh"/></svg><span id="stale-count" class="count"></span></button>
+    <button class="ib toggle" id="btn-images" data-tip="附上整頁畫面：關閉" aria-label="附上整頁畫面" aria-pressed="false"><svg class="ic"><use href="#i-image"/></svg></button>
+    <button class="ib" id="btn-gloss" data-tip="術語表" aria-label="術語表" disabled><svg class="ic"><use href="#i-book"/></svg></button>
+  </span>
+  <span id="pager" hidden>
+    <button class="ib sm" id="pg-prev" data-tip="上一頁（PageUp）" aria-label="上一頁"><svg class="ic"><use href="#i-chev-left"/></svg></button>
+    <span id="pg-text"></span>
+    <button class="ib sm" id="pg-next" data-tip="下一頁（PageDown）" aria-label="下一頁"><svg class="ic"><use href="#i-chev-right"/></svg></button>
+  </span>
+  <span id="fontctl">
+    <button class="ib sm" id="fs-down" data-tip="縮小譯文字體" aria-label="縮小譯文字體"><svg class="ic"><use href="#i-font-down"/></svg></button>
+    <button id="fs-val" data-tip="譯文字體大小（點一下恢復預設）" aria-label="譯文字體大小">14</button>
+    <button class="ib sm" id="fs-up" data-tip="放大譯文字體" aria-label="放大譯文字體"><svg class="ic"><use href="#i-font-up"/></svg></button>
+  </span>
+  <span class="zoomctl" id="zoomctl">
+    <label data-tip="圖的大小（相對於依字體算出的大小；點一下恢復 100%）"><svg class="ic"><use href="#i-image"/></svg><input type="range" id="zoom-img" min="0.5" max="2.5" step="0.05" value="1" aria-label="圖的縮放倍數"><output id="zoom-img-val">100%</output></label>
+    <label data-tip="表格字體大小（點一下恢復 100%）"><svg class="ic"><use href="#i-table"/></svg><input type="range" id="zoom-tbl" min="0.5" max="1.5" step="0.05" value="1" aria-label="表格的縮放倍數"><output id="zoom-tbl-val">100%</output></label>
+  </span>
+  <button class="ib" id="btn-export" data-tip="匯出（PDF／ePUB／AsciiDoc）" aria-label="匯出譯文" disabled><svg class="ic"><use href="#i-download"/></svg></button></div>
+<!-- shown from pressing "translate" until the first page starts (connecting to the model takes a moment) -->
+<div id="starting" hidden role="status" aria-live="polite">
+  <span class="spin lg"></span>
+  <div><strong>正在啟動翻譯…</strong><small>正在準備模型連線，接著就會開始翻譯第一頁</small></div>
+</div>
+<!-- fixed in the middle of the window while a page is being translated (app.js: applyStatus); click = go to that page -->
+<div id="now-translating" hidden role="status" aria-live="polite"><span class="spin"></span><span id="now-text"></span></div>
+<main id="rows"><div class="empty">請先開啟 PDF</div></main>
+<!-- status bar: operation results (exported, saved, errors) and the translation progress; see say() in app.js -->
+<footer id="statusbar" data-kind="idle" role="status" aria-live="polite">
+  <span class="sb-dot" aria-hidden="true"></span>
+  <span id="sb-text">就緒　請先開啟 PDF</span>
+  <button id="sb-close" type="button" class="sb-close" data-tip="關閉訊息" aria-label="關閉訊息" hidden>✕</button>
+</footer>
+
+<dialog id="gloss-dialog">
+  <h2>術語表 <small>修改譯名後，含該詞的頁面會標為「需重譯」</small></h2>
+  <div class="gloss-scroll">
+    <table id="gloss-table">
+      <thead><tr><th>原文</th><th>譯名</th><th>備註</th><th title="鎖定後模型不會改動">鎖定</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <div class="dlg-actions">
+    <button id="gloss-add">＋ 新增</button>
+    <span class="sep"></span>
+    <button id="gloss-cancel">取消</button>
+    <button id="gloss-save" class="primary">儲存</button>
+  </div>
+</dialog>
+
+<dialog id="img-dialog">
+  <div class="img-bar">
+    <button type="button" id="img-out" title="縮小">−</button>
+    <button type="button" id="img-pct" title="符合視窗">100%</button>
+    <button type="button" id="img-in" title="放大">＋</button>
+    <span class="sep"></span>
+    <button type="button" id="img-close" title="關閉（Esc）">✕</button>
+  </div>
+  <div id="img-stage"><img id="img-big" alt=""></div>
+</dialog>
+
+<dialog id="export-dialog">
+  <h2>匯出譯文 <small id="export-sub"></small></h2>
+  <div class="export-choices">
+    <button type="button" id="export-pdf"><strong>PDF</strong><span>直接列印、分享；含書籤與頁碼</span></button>
+    <button type="button" id="export-epub"><strong>ePUB</strong><span>電子書閱讀器，可調整字體</span></button>
+    <button type="button" id="export-adoc"><strong>AsciiDoc</strong><span>原始 .adoc，含頁碼標記</span></button>
+  </div>
+  <small id="export-note"></small>
+  <div class="dlg-actions">
+    <span class="sep"></span>
+    <button id="export-cancel" type="button">關閉</button>
+  </div>
+</dialog>
+
+<dialog id="settings-dialog">
+  <h2>設定</h2>
+  <form id="settings-form" method="dialog" class="form">
+    <label>Anthropic API 金鑰
+      <input id="set-key" type="password" autocomplete="off" placeholder="sk-ant-...">
+    </label>
+    <small id="key-hint"></small>
+    <div class="field">
+      <span class="lbl">模型</span>
+      <div class="modelrow">
+        <select id="model-select" hidden aria-label="模型"></select>
+        <input id="set-model" type="text" placeholder="claude-sonnet-5-5" autocomplete="off" aria-label="模型名稱">
+        <button type="button" class="ib sm" id="models-refresh" data-tip="重新取得可用模型" aria-label="重新取得可用模型"><svg class="ic"><use href="#i-refresh"/></svg></button>
+      </div>
+      <small id="model-hint"></small>
+    </div>
+    <small>金鑰會儲存在作業系統的憑證庫（Windows 憑證管理員／macOS 鑰匙圈），下次開啟自動使用；不會寫入專案檔案或設定檔。</small>
+    <button type="submit" hidden>儲存</button>
+  </form>
+  <div class="dlg-actions">
+    <button id="set-clear">清除金鑰</button>
+    <span class="sep"></span>
+    <button id="set-cancel">取消</button>
+    <button id="set-save" class="primary">儲存</button>
+  </div>
+</dialog>
+
+<script src="vendor/asciidoctor.min.js"></script>
+<script src="vendor/katex/katex.min.js"></script>
+<script src="desktop.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
+
+

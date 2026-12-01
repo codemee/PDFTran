@@ -1,0 +1,241 @@
+# PDFTran 設計說明
+
+**繁體中文** | [English](../en/design.md) | [回到 README](../../README.md)
+
+## 資料流
+
+```
+PDF ──extract──▶ 每頁段落 ──plan_pages──▶ 每頁 { own, carry_in, carry_origin }
+                                              │
+              前一頁原文/譯文 + 相關術語 ──────┤
+                                              ▼
+                              Claude（強制 tool call：submit_translation）
+                                              ▼
+                      state.json ──assemble──▶ <name>.adoc
+                                              ▼
+              FastAPI（REST + SSE）──▶ 瀏覽器：PDF.js ｜ Asciidoctor.js
+```
+
+## 模組
+
+| 模組 | 職責 |
+|---|---|
+| `extract.py` | PyMuPDF 取出區塊；字級 ≥ 內文中位數 × 1.15 視為標題；移除重複的頁眉頁尾與單獨頁碼；合併連字號斷行 |
+| `carry.py` | 判斷頁尾段落是否未結束 |
+| `pipeline.py` | `plan_pages` 預先決定每頁內容與承接關係；`Project` 管理狀態、循序翻譯、續跑 |
+| `translate.py` | prompt、tool schema、`ClaudeTranslator`；`DemoTranslator` 供免 API 試用 |
+| `glossary.py` | 術語合併、鎖定、篩選相關術語、計算受影響頁 |
+| `adoc.py` | 組裝 `.adoc`、解析頁碼標記 |
+| `export.py` | 匯出：把前端送來的章節 XHTML 排成 PDF（PyMuPDF `Story`，內建 CJK 後備字型，標題→書籤，再用 `subset_fonts` 縮小字型）或 EPUB 3（zip：nav＋ncx，每章一檔） |
+| `archive.py` | 專案封存：`pack` 把專案資料夾（`source.pdf`、`state.json`、`glossary.json`、`.adoc`）打成 zip；`unpack` 驗證後建立**新**專案（`state.json` 欄位與型別、PDF 頁數須等於記錄頁數、`running` 頁回到 `pending`、名稱重複加 `-2`、失敗不留殘檔）；`delete` 只刪 `projects/` 底下確實是專案的資料夾 |
+| `server.py` / `cli.py` | Web API 與命令列 |
+| `static/` | 前端（無 build 步驟；PDF.js 6.x、Asciidoctor.js 2.2.8 放在 `vendor/`） |
+
+## 送給模型的內容
+
+每一頁的請求（`translate.py` 的 `build_user_message` / `user_content`）：
+
+| 內容 | 說明 |
+|---|---|
+| `<page_source>` | 本頁抽出的文字（已去頁眉頁尾；標題前標 `[H]`） |
+| `<carry_source>` | 上一頁帶來的未完段落 |
+| `<previous_source>` / `<previous_translation>` | 前一頁原文與譯文 |
+| `<glossary>` | 本頁相關的術語 |
+| **頁面圖片**（選用，預設關閉） | `render_page_image`：長邊 1400 px 的 JPEG（約 2,000 輸入 token），放在訊息的第一個內容區塊；系統提示詞此時多一條規則（`IMAGE_RULE`）：圖片只用來判斷版面，內容以 `<page_source>` 為準，不翻譯只在圖片裡的字 |
+
+- 介面是「原文 PDF」列翻譯工具旁的切換鈕 `#btn-images`（`aria-pressed` 表示開關，點一下立即 `PUT /api/settings` 儲存，失敗就還原）。
+- 設定存於 `settings.json` 的 `page_images`（只有真正的 `true` 才算開啟）。每次 `POST .../translate` 讀一次，傳給 `Project.run(page_images=…)`。
+- 只附**本頁**的圖，不附前一頁（前一頁的文字已在上下文裡）。
+- 圖片轉不出來時（例如檔案損毀）只印警告，仍以文字翻譯，不讓整頁失敗。
+- 沒有文字層的掃描檔**尚未支援**：即使開了圖片，沒有文字的頁面仍沒有東西可翻。
+
+## 跨頁段落
+
+`plan_pages` 在翻譯前就決定好，結果可重現：
+
+| 情況 | 處理 |
+|---|---|
+| 頁尾段落未結束（無句末標點、以 `-` `,` `—` 結尾，或下頁首段以小寫開頭）且非標題 | 從該頁移除，成為下一頁的 `carry_in`，`carry_origin` = 該頁 |
+| 未結束的段落後面還有圖、圖說或腳註 | `carry.find_tail` 往上跳過頁尾的「浮動區塊」（`is_float`：圖片、圖說、字級 ≤ 內文 90% 的腳註），取**最後一段正文**判斷；成立就從該頁 `own` 中取出（不一定是最後一個），圖與圖說留在該頁。下一頁用 `first_text`（略過開頭的圖、圖說、小字級的頁眉）作為「下頁首段」。內文字級由 `body_size` 以字數加權取中位數 |
+| 最後一頁 | 不拆尾段 |
+| 整頁都是同一段的延續 | 該頁 `carry_in` 清空，承接文字繼續往後傳，保持原始起始頁 |
+
+承接段的譯文放在起始頁區塊的**最後**（`// @span`），所以段落前面若有圖，閱讀順序會變成「圖、圖說、完整段落」。
+
+舊專案：`state.json` 的 `plan_version` 小於 `PLAN_VERSION`（2）表示用舊規劃（只看最後一段）建立。按「全部重譯」時 `Project.replan` 先依 PDF 重新規劃（`own`、`images`、`carry_in`、`carry_origin`；清除 `carry_translation`，術語表保留），因為每一頁都會重譯，舊譯文本來就要被取代；只補翻缺的頁面時不動規劃。
+
+標題層級：模型有時把章名寫成單一個 `=`（AsciiDoc 的文件標題，預覽不顯示）。`adoc.fix_title_levels` 把程式碼／直通區塊以外、獨立一行的 `= 標題` 改成 `== 標題`，翻譯存檔時、讀取 `page_block` 時、舊專案載入時（會順便重寫 `.adoc`）都會套用；提示詞也要求標題從 `==` 開始。
+
+模型回傳 `carry_translation`（承接段＋本頁首段合併翻成一段）與 `page_translation`（其餘部分），程式不需猜測段落邊界。誤判成本低：完整段落被併到下頁翻譯並不會出錯。
+
+## 頁碼標記規格
+
+AsciiDoc 註解行，任何渲染器都不會顯示：
+
+| 標記 | 意義 |
+|---|---|
+| `// @page N` | 第 N 頁譯文區塊的開頭（前端依此切段） |
+| `// @span N-M` | 位於 N 頁區塊內的段落，實際從 N 頁延續到 M 頁（**不**開新區塊） |
+
+承接段譯文歸屬起始頁，因此第 N 頁區塊要等第 N+1 頁翻完才完整。
+
+## 桌面 App（`desktop.py`）
+
+| 項目 | 做法 |
+|---|---|
+| 結構 | 背景執行緒跑 uvicorn（`127.0.0.1`、隨機空閒連接埠）＋ pywebview 視窗載入該網址；關閉視窗即停止伺服器 |
+| 本機 API 保護 | 每次啟動產生隨機 token；視窗開啟 `/?token=…`，伺服器設定 `HttpOnly; SameSite=Strict` cookie 並導回 `/`；沒有 cookie 的請求一律 401（網頁模式不啟用） |
+| 單一實例 | 綁定固定本機連接埠 `49213`（可用 `PDFTRAN_INSTANCE_PORT` 改）；綁定失敗代表已有實例 |
+| WebView 儲存 | `storage_path` 指到 `<資料夾>/webview`，不寫入安裝目錄 |
+| 視窗圖示 | `webview.start(icon=…)` 指定 `static/logo/pdftran.ico`（macOS 為 `pdftran-macos.png`）；另設 `SetCurrentProcessExplicitAppUserModelID`，工作列才顯示自己的圖示而非 python.exe 的 |
+| DPI | 建立視窗前宣告每螢幕 DPI 感知（PerMonitorV2），多螢幕不同縮放時大小與位置才正確 |
+| 無主控台 | 視窗版 exe 的 `sys.stdout` 為 None：有參數時附著到父終端機，否則寫入 `<資料夾>/pdftran.log`；視窗開不起來時以對話框說明（含解除封鎖的做法） |
+| 相依 | pywebview 為選用相依（`--extra desktop`），命令列／網頁版不需要 |
+
+## 手動編輯頁面
+
+| 項目 | 說明 |
+|---|---|
+| 編輯單位 | 一頁一個區塊：`page_block(n)` ＝ 本頁譯文 ＋ 從本頁延續到後頁的承接段（以 `// @span n-m` 分隔） |
+| 儲存 | `parse_block` 反向解析：`@span` 之前為 `translation`，各 `@span` 之後寫回對應後頁的 `carry_translation`；多餘的 `// @page` 行會被移除；起點不是本頁的 `@span` 視為一般文字 |
+| 刪除標記 | 該承接段的 `carry_translation` 設為空（內容若留在文字中則併入本頁譯文） |
+| 標記 | `page.edited`（本頁）與 `page.carry_edited`（承接段被改）；摘要的 `edited` 為兩者之一。機器重譯會清除旗標 |
+| 狀態 | `pending`/`error` 的頁面被手寫後視為 `done`；不會把下一頁標為 `stale` |
+| 限制 | 翻譯進行中回 409 |
+| 前端 | 卡片狀態：檢視／圖形編輯（預設）／原始碼（textarea）；SSE 重載不覆蓋編輯中的卡片；有未儲存內容時離開頁面會提示 |
+
+### 圖形編輯器（`static/gedit.js`）
+
+沒有成熟且無損的 AsciiDoc WYSIWYG 方案；「轉 HTML 編輯再轉回」會悄悄弄壞表格、提示框、屬性等語法。因此採**區塊式**設計：
+
+| 項目 | 說明 |
+|---|---|
+| 解析 | `parseBlocks`：標題、段落、清單可編輯；程式碼（`----`／`....`）、表格、提示框、屬性行、區塊巨集、描述清單、含強制換行的段落等一律視為 `raw`/`code`，**原樣保留**；`// @span` 為不可編輯的分隔 |
+| 無損 | 每個區塊保存原始行；只有被修改（`dirty`）的區塊才重新產生，其餘原樣輸出。`scripts/gedit_check.py` 以真實專案驗證 `parse → serialize` 與原文逐行相同 |
+| 行內語法 | AsciiDoc ↔ HTML 只支援粗體／斜體／行內程式碼／連結，其餘字元視為純文字，因此不會被改寫 |
+| 約束／非約束標記 | 標記緊鄰文字字元（含中日韓）時改用 `**`、`__`、双反引號（非約束形式），否則 Asciidoctor 不會渲染 |
+| 輸入 | contenteditable；貼上一律轉純文字；Enter 分段／新增清單項目；工具列使用 `execCommand`（Chromium／WebView2 支援） |
+| 檢查 | `uv run --with playwright python scripts/gedit_check.py <伺服器網址>`（只讀取，不儲存）；不在 `pytest` 內，因為需要瀏覽器 |
+
+## 資料夾（桌面 App 友善）
+
+| 路徑（相對於使用者資料夾） | 內容 |
+|---|---|
+| `projects/<id>/` | 每個 PDF 一個專案：`source.pdf`、`state.json`、`glossary.json`、`<id>.adoc` |
+| `settings.json` | 偏好設定（目前只有模型名稱）。**API 金鑰不在此檔**，而是存於作業系統憑證庫（`credentials.py`，使用 `keyring`，服務名 `PDFTran`）；無可用憑證庫時只留在記憶體 |
+
+資料夾由 `paths.py` 決定：Windows `%LOCALAPPDATA%\PDFTran`、macOS `~/Library/Application Support/PDFTran`、Linux `$XDG_DATA_HOME` 或 `~/.local/share/PDFTran`；可用 `PDFTRAN_DATA_DIR` 或 `--data-dir` 覆寫。程式本身不寫入安裝目錄或目前工作目錄，因此打包成唯讀的桌面 App 也能運作。
+
+## 狀態
+
+`<資料夾>/projects/<id>/state.json`
+
+| 欄位 | 說明 |
+|---|---|
+| `pages[].status` | `pending` / `running` / `done` / `stale` / `error` |
+| `pages[].own` | 本頁段落（已去除尾段） |
+| `pages[].carry_in` / `carry_origin` | 上頁帶來的未完段落與其起始頁 |
+| `pages[].translation` / `carry_translation` | 本頁譯文／承接段譯文 |
+| `glossary[]` | `source`、`target`、`note`、`first_page`、`locked` |
+
+重新載入時，殘留的 `running` 會還原為 `pending`。
+
+## 狀態轉移
+
+| 事件 | 結果 |
+|---|---|
+| 單頁重譯完成 | 下一頁（前文改變）標為 `stale` |
+| 術語表儲存 | 原文含「新增／譯名變更／刪除」術語的 `done` 頁標為 `stale` |
+| 翻譯失敗 | 該頁 `error`，整批停止；再按開始會從該頁續跑 |
+
+## 術語表規則
+
+- 模型以 `new_terms` 回報；**同名（不分大小寫）不覆蓋**。
+- 使用者新增或改譯名的詞 `locked = true`，之後不被模型更動。
+- 每頁只帶入「本頁原文＋承接段」中出現的術語，控制 token。
+
+## API
+
+| 方法與路徑 | 說明 |
+|---|---|
+| `GET /api/projects` | 專案列表 |
+| `PUT /api/projects?name=x.pdf` | 上傳 PDF（body 為檔案位元組）建立專案 |
+| `GET /api/projects/{id}` | 摘要＋術語表 |
+| `GET /api/projects/{id}/pdf` / `adoc` | 原 PDF／目前的 AsciiDoc |
+| `POST /api/projects/{id}/translate` | `{"pages": "pending" \| "stale" \| "all" \| [n,…]}` |
+| `POST /api/projects/{id}/stop` | 目前頁完成後停止 |
+| `GET` / `PUT /api/projects/{id}/pages/{n}` | 取得／儲存第 n 頁的 AsciiDoc（`{"text": …}`） |
+| `GET /api/projects/{id}/images/{name}` | 從 PDF 擷取的圖片（PNG／JPEG） |
+| `GET /api/projects/{id}/adoc-bundle` | `.adoc` 加 `images/` 的 zip（AsciiDoc 匯出有圖時使用） |
+| `GET /api/projects/{id}/archive` | 整個專案的 zip（備份用；在專案鎖內取快照） |
+| `POST /api/projects/import` | body 為上面的 zip，建立新專案並回傳摘要；格式不對回 400（訊息可直接顯示給使用者） |
+| `DELETE /api/projects/{id}` | 刪除專案資料夾；翻譯進行中回 409 |
+| `POST /api/projects/{id}/export/{pdf\|epub}` | body `{"title", "chapters": [{"title", "xhtml"}]}`；回傳檔案位元組。章節由前端用 Asciidoctor.js 轉成 HTML、依一級章節切開，再經 `XMLSerializer` 變成合法 XHTML（伺服器會驗證，不合法回 400）。桌面 App 取得檔案後由 `save_file`（pywebview 另存對話框）寫入 |
+| `POST /api/models` | 這把金鑰可用的模型（Anthropic `models.list`）。body 的 `api_key` 若有就用它（儲存前先驗證新金鑰，**不會**因此儲存），否則用已存的；金鑰無效回 401、其他失敗回 502 |
+| `PUT /api/projects/{id}/glossary` | 儲存術語表，回傳 `stale` 頁號 |
+| `GET /api/projects/{id}/events` | SSE，進度或內容變動時推送摘要 |
+
+## 前端版面（一頁一列）
+
+- 單一捲動容器 #rows，每頁一個 CSS grid 列（左 PDF、右譯文）；兩側同屬一列，所以**不需要捲動同步程式**，天然齊頭。
+- 列高由 PDF 頁面決定；譯文卡片以 `position: absolute; inset: 0` 填滿該列（與 PDF 等高），內容過長時由卡片內的 `.tr-body` 自行捲動。
+- 列使用 `scroll-snap-type: y proximity` 吸附到頁首；底部留白讓最後一頁也能頂到頁首。
+- 目前頁＝頁首位於標題列下方的最後一列；◀ ▶、PageUp/PageDown、Home/End 以 scrollIntoView 翻頁。
+- 視覺風格為扁平化：柔和灰階表面、單一強調色、無粗框線；工具列只有圖示。圖示是 `index.html` 頂端的內嵌 SVG `<symbol>` 圖示集（24×24 線條風格），按鈕以 `<use href="#i-…">` 引用，動態切換（例如播放→重新整理）用 `setBtn()`。
+- 按鈕文字改為 tooltip：用 `data-tip` 屬性加 CSS `::after`（停留 0.35 秒後顯示），同時設定 `aria-label` 供輔助技術使用。
+- 翻譯進行中的動畫：後端在**某頁開始翻譯時**就遞增 `version`（不寫檔），SSE 才能在模型回應之前把「這頁是 `running`」推給畫面（SSE 輪詢改為 0.2 秒）。畫面把 `.row.translating` 加在該列，CSS 讓 PDF 與譯文兩邊的 `.busy` 遮罩（半透明＋一條由上往下的掃描線，不含文字）淡入。「正在翻譯第 N 頁…」只由 `#now-translating` 一則訊息負責：`position: fixed` 置於視窗正中央，`applyStatus` 依目前 `running` 的頁面更新文字並顯示／隱藏，所以捲到哪都看得到；點它會 `goPage` 到該頁。刻意只留這一個移動的效果。按下翻譯到第一頁開始之間，顯示「正在啟動翻譯…」卡片（`#starting`，只有旋轉，沒有橫向位移）、播放鈕的旋轉與狀態列訊息。欄距是 `--col-gap`（22px），標題列用同一個變數，才會與欄位對齊。
+- 「啟動中」狀態 `setStarting()`：從按下翻譯到 SSE 第一次回報 `running`（建立模型連線的空窗）。結束條件：看到 `running`、請求失敗、沒有要翻的頁、請求完成後 3 秒仍沒有 `running`（整個很快就結束了），或 30 秒保險逾時。
+- 欄位標題列放各自欄位的控制項：「原文 PDF」列放翻譯工具與翻頁器，「繁體中文譯文」列放字體大小與匯出，設定在頂端最右；譯文卡片標題不再重複頁碼（同一列左邊的 PDF 已標示），進度改由底部狀態列顯示。這些元素平時收在隱藏的 `#holder`，每次重建列時由 `buildRows()` 搬進標題列。
+- 譯文字體大小是 CSS 變數 `--tr-font`（套用在 `.tr-body` 與 `.gedit`），存於 `settings.json` 的 `font_size`（11–28，預設 14）：桌面版每次啟動的連接埠不同，瀏覽器的 localStorage 會跟著失效，所以不放在那裡。
+- 全域規則 `[hidden] { display: none !important }`：否則 `.ib { display: inline-grid }` 這類樣式會蓋過 `hidden` 屬性。
+- PDF 頁面依可視範圍延遲繪製（IntersectionObserver），視窗縮放時重算尺寸。
+
+## 圖片（`extract.py`、`pipeline.place_images`）
+
+流程：**擷取 → 記號 → 模型保留記號 → 換成 `image::`**。
+
+| 階段 | 做法 |
+|---|---|
+| 擷取（`_extract_images`） | `page.get_image_info(xrefs=True)` 取得每張點陣圖的位置；以 `get_pixmap(clip=…)` 依原圖解析度（1–4 倍，長邊上限 1800 px）輸出成 PNG（超過 600 KB 改存 JPEG q85）；用「畫出來」而非取原始 xref，才能處理遮罩、CMYK、旋轉。存成專案的 `images/p<頁>-<序>.png` |
+| 過濾 | 寬或高 < 40 pt、面積 < 4000 pt²、佔頁面 ≥ 80%（背景／掃描）、落在頁首頁尾帶、同一 xref 出現在 ≥ 一半頁面（標誌）者略過 |
+| 向量圖（`_vector_figures`） | 實測真實 PDF，`cluster_drawings()` 找到的多半是表格框線與有底色的文字框（內含 36～270 個字），全部當成圖會讓文字重複；所以**只有緊鄰圖說的繪圖**才算圖。圖說＝以 `Figure N`／`Fig. N`／`圖 N` 開頭、後面接分隔符（en／em 空白、冒號、句點、破折號）或大寫字／中文的區塊，「Figure 1-7 shows …」這種內文不算（`caption_number`）。步驟：① 若圖說正上方 40 pt 內已有點陣圖就略過；② 在圖說上方（找不到再找下方）60 pt 內、水平距離 60 pt 內，挑最近的繪圖區塊（≥ 30×20 pt）當種子；③ 反覆把 18 pt 內的其他繪圖區塊、以及 14 pt 內（與圖同高度的左右兩側放寬到 32 pt，輸入／輸出名稱常站得較遠）的**短文字**（≤ 60 字、非標題字級）併入，但不得越過圖說；④ 範圍內若有長文字區塊（`_has_prose`，有底色的文字框）、太小、在頁首頁尾帶、或與點陣圖重疊，就放棄。通過者輸出成 `p<頁>-v<序>.svg`（`_save_svg`：先用 `show_pdf_page(clip=…)` 把該範圍放進一頁新的 PDF，繪圖保持向量，再 `get_svg_image(text_as_path=True)`，**文字轉成路徑**；SVG 超過 3 MB 或含 `<script` 時退回 `get_pixmap(clip=…)` 的 PNG，上限 3 倍、長邊 1800 px），圖說本身保持文字 |
+| 圖中文字（`figure_labels`） | 範圍內（容差 3 pt）、≤ 60 字、含 ≥ 3 個連續英文字母的短文字區塊（排除數字、單位、`x1` 這類符號），依閱讀順序去重後存在圖片段落的 `labels`（點陣圖若有文字層也一樣）。`page_source_text` 在圖片記號之後附上 `[圖中文字]` … `[/圖中文字]` 區塊；提示詞要求模型**不要**把它放進 `page_translation`，而是回傳 `figure_texts`（工具欄位：`[{image, items:[{source, target}]}]`，`parse_tool_input` 容錯處理字串／物件格式）。程式用 `legend_block` 排成 `.圖中文字` 的 AsciiDoc 表格（`caption=""` 避免被自動編號成「Table 1.」、`\|` 跳脫、略過沒翻的列），`add_legends` 放在**緊接圖片的圖說之後**（編號不符就放圖片正下方），已有就不重複；`place_images` 也會移除模型誤放進正文的區塊 |
+| 位置 | 圖片成為一個 `Paragraph(image=檔名, text="[IMG:檔名]")`，插在第一個「頂端在它之下」的段落之前，因此隨文字流進 `page_source` |
+| 圖內標籤 | 完全落在圖片範圍內、且 ≤ 60 字元的文字區塊（座標刻度、圖例）直接略過，不另外翻譯；較長的文字（圖說通常在圖外）照常保留 |
+| 承接段 | `carry.is_incomplete`：圖片永遠視為完整，也不算上一頁段落的接續；提示詞同樣要求模型不可把開頭的圖片行併入 `carry_source` |
+| 提示詞 | 要求 `[IMG:…]` 原樣、獨立成行放在對應位置，圖說照譯放後面 |
+| 還原（`place_images`） | 把保留的記號換成 `image::images/<檔名>[圖片]`；模型漏掉的記號**補在頁尾**（圖不會遺失）；未知或重複的記號移除；模型自己寫了 `image::` 的不重複補 |
+| 預覽 | `adocToHtml` 設 `imagesdir=/api/projects/{id}`，由 `GET /api/projects/{id}/images/{name}` 提供（檔名只允許 `[\w-]+\.(png|jpg)`） |
+| 匯出 | 前端以 `imagesdir=""` 轉換，圖片保持相對路徑 `images/x.png`；ePUB 把用到的圖放進 `OEBPS/images/` 並登錄 manifest（SVG 為 `image/svg+xml`）；PDF 用記憶體中的 `pymupdf.Archive` 讓 `Story` 找得到檔案：SVG 先畫成 3 倍大小的 PNG 再放進版面（寬度取 SVG 的 pt 尺寸，≤ 420 pt），點陣圖依像素數指定寬度。AsciiDoc 有圖時改走 `GET …/adoc-bundle`（zip：`.adoc` + `images/`） |
+| 封存與安全 | `archive.pack` 打包 `images/`；SVG 由 `GET …/images/{name}` 提供時加 `Content-Security-Policy: default-src 'none'; … sandbox` 與 `nosniff`（直接開啟也不能執行任何東西）；匯入時 `is_safe_svg` 拒絕含 `<script`、`on…=` 事件、`javascript:`、外部連結（`href`／`src` 只允許 `#` 與 `data:image/`）、`foreignObject` 的 SVG；`unpack` 只還原 `state.json` 各頁 `images` 列出的檔案，名稱須符合白名單、檔案缺少則拒絕匯入 |
+
+舊專案（各頁沒有 `images` 欄位，或 `state.json` 的 `images_version` 小於 `IMAGES_VERSION`＝2：1 是只有點陣圖、2 起含向量圖，`Project.legacy`）由 `Project.upgrade_images` 在 `GET /api/projects/{id}` 第一次被開啟（以及開始翻譯前）時補上：重新掃描 PDF 存圖、把圖片段落依 `y0` 插進各頁 `own`（並移除落在圖內的短標籤段落）、已翻譯的頁面用 `insert_image_blocks` 把圖放在**編號相同的圖說**（`Paragraph.caption`，如 `1-2` 對「圖 1-2」）之前，找不到再放第一個圖說前，再找不到放頁尾。只處理頁面還沒有的圖（已有的不動），補完寫入 `images_version = 2`，所以只做一次（`images_version` 3：向量圖 SVG＋圖中文字；舊版存成 PNG 的向量圖依檔名主幹（`p003-v1`）對應，換成 SVG、改寫譯文中的引用並刪除舊檔）；舊頁面的圖中文字譯文需要模型，等該頁重新翻譯才會出現；回應的 `upgraded` 是補了幾張，前端據此在狀態列提示。舊版匯出的專案檔匯入後同樣保持「舊」的狀態，開啟時補圖。`place_images` 遺漏記號的補救也共用 `insert_image_blocks`。
+
+## LaTeX 公式（`renderMath()`，`app.js`）
+
+- Asciidoctor.js 只負責把公式包起來：`latexmath:[…]`、`stem:[…]`（轉換時設 `stem=latexmath`）變成 `\(…\)`，`[latexmath]` 區塊變成 `\[…\]`。
+- `renderMath(html, mode)` 以字串處理轉換後的 HTML：跳過 `<pre>` 與 `<code>`，其餘的 `\(…\)`／`\[…\]` 先還原 HTML 跳脫字元，再交給 KaTeX（`vendor/katex/`，含 woff2 字型，離線可用；`throwOnError:false`，錯誤的公式以紅字顯示）。
+- 因為是字串處理，檢視、圖形編輯器的區塊預覽（`toHtml`）與匯出共用同一段；`mode`：`html`（預覽）、`mathml`（ePUB，`output:"mathml"`；`export.py` 會在含 `<math` 的章節檔加 `properties="mathml"`）、`text`（PDF：PyMuPDF `Story` 不支援 MathML，改放 `<code class="math">` 的 TeX 原始碼）。
+- 圖形編輯器的段落是 `contenteditable`，行內公式維持原始碼文字（不渲染），避免 `htmlToInline` 無法還原 KaTeX 的 DOM；獨立公式屬於 raw 區塊，走 `toHtml` 所以會渲染。
+- 系統提示詞要求模型把公式寫成上述語法；PDF 抽出的公式常是零散符號，沒把握時保留原文字。
+
+## 狀態列（`say()`，`app.js`）
+
+視窗底部的 `#statusbar` 取代原本頂端的訊息文字；所有訊息都走 `say(text, kind)`：
+
+| kind | 行為 |
+|---|---|
+| `err`（預設） | 不自動消失，直到被關閉或被下一則取代 |
+| `ok` / `info` | 10 / 12 秒後自動回到閒置列 |
+| `busy` | 處理中，由呼叫端 `say("")` 結束 |
+| 閒置（`say("")`） | 顯示「專案名稱 · 已翻譯 N / M 頁」，`applyStatus` 會跟著更新 |
+
+`applyStatus` 依翻譯狀態自己維護訊息（失敗頁 > 進度），以 `statusOwns` 記住那則訊息是它放的，結束時只清自己的，不會蓋掉匯出、儲存等其他訊息；翻譯結束（`onEvent` 偵測 running 由真轉假）時改發「翻譯完成」或「翻譯已停止」。
+
+## 測試
+
+```powershell
+uv run pytest
+```
+
+涵蓋：抽取與頁眉頁尾移除、尾段判斷、承接鏈、前頁上下文傳入、續跑、術語鎖定與受影響頁、API 流程（以假翻譯器，不呼叫 Claude）。

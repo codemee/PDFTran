@@ -1,0 +1,406 @@
+"""Desktop app: the FastAPI server in a background thread + a pywebview window.
+
+`pdftran` with no arguments (or `pdftran-app`, or the packaged PDFTran.exe) opens this window.
+Needs the optional `desktop` extra when run from source:  uv sync --extra desktop
+"""
+
+from __future__ import annotations
+
+import ctypes
+import math
+import os
+import secrets
+import socket
+import sys
+import threading
+import time
+from pathlib import Path
+
+from . import winctl
+from .paths import FROZEN, data_dir, migrate_legacy_data
+from .server import STATIC, create_app
+
+TITLE = "PDFTran"
+APP_ID = "PDFTran.App"  # Windows AppUserModelID: groups the taskbar button and shows our icon, not python.exe's
+# Held for the whole run so a second launch can detect the first one (single instance).
+INSTANCE_PORT = int(os.environ.get("PDFTRAN_INSTANCE_PORT", "49213"))
+
+
+def icon_path() -> Path:
+    # macOS gets the rounded plate with padding; the plain tile looks oversized in the Dock
+    return STATIC / "logo" / ("pdftran-macos.png" if sys.platform == "darwin" else "pdftran.ico")
+
+
+def _acquire_single_instance() -> socket.socket | None:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", INSTANCE_PORT))
+        s.listen(1)
+        return s
+    except OSError:
+        s.close()
+        return None
+
+
+def _free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def _set_app_user_model_id() -> None:
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+        except (OSError, AttributeError):
+            pass
+
+
+def _enable_per_monitor_dpi() -> bool:
+    """Declare per-monitor DPI awareness before any window exists.
+
+    pywebview itself only declares system-DPI awareness; with several monitors at different scales Windows
+    then rescales the window a second time and window managers (PowerToys...) get size and position wrong.
+    """
+    if sys.platform != "win32":
+        return False
+    try:
+        if ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # PER_MONITOR_AWARE_V2
+            return True
+        return ctypes.windll.shcore.SetProcessDpiAwareness(2) == 0  # Windows 8.1
+    except (OSError, AttributeError):
+        return False
+
+
+def failure_text(exc: BaseException, folder: str, log: str) -> str:
+    return (
+        "PDFTran 無法開啟桌面視窗。\n\n"
+        f"錯誤：{type(exc).__name__}: {exc}\n\n"
+        "最常見的原因：ZIP 是從網路下載的，Windows 把裡面的檔案標記成「來自網際網路」而封鎖了。處理方式：\n"
+        "1. 對 ZIP 檔按右鍵 →「內容」→ 勾選「解除封鎖」→ 確定，再重新解壓縮；或\n"
+        f'2. 在 PowerShell 執行：Get-ChildItem "{folder}" -Recurse | Unblock-File\n\n'
+        "也可以改用瀏覽器模式：PDFTran.exe serve，再用瀏覽器開啟 http://127.0.0.1:8765/\n\n"
+        f"詳細記錄：{log}\n\n"
+        "PDFTran could not open its desktop window. Most often the downloaded ZIP is blocked by Windows: "
+        "right-click the ZIP -> Properties -> Unblock, then extract it again (or run Unblock-File on the folder). "
+        "You can also run `PDFTran.exe serve` and use a browser."
+    )
+
+
+def _report_failure(exc: BaseException, data: Path) -> int:
+    """A windowed build has no console; explain in a dialog instead of dumping a traceback."""
+    import traceback
+
+    traceback.print_exception(exc, file=sys.stderr)  # the full trace goes to the log file
+    text = failure_text(exc, str(Path(sys.executable).parent), str(data / "pdftran.log"))
+    try:
+        ctypes.windll.user32.MessageBoxW(None, text, TITLE, 0x10)  # MB_ICONERROR
+    except (OSError, AttributeError):
+        print(text, file=sys.stderr)
+    return 1
+
+
+MIN_WINDOW_SIZE = (900, 600)
+
+
+class _DesktopApi:
+    """The bridge the page calls (window.pywebview.api).
+
+    pywebview scans the public attributes of this object, so internal state always starts with an underscore.
+    `custom_chrome`: the window has no system title bar or frame; the page draws the window buttons and handles
+    dragging and edge resizing (Windows only; macOS / Linux keep the system title bar).
+    """
+
+    def __init__(self, custom_chrome: bool = False):
+        self._window = None
+        self._custom = custom_chrome
+        self._maximized = False
+        self._max_rect = None  # the maximize button inside the client area (physical px), reported by the page
+        self._max_state = 0  # pointer on the maximize button: 0 none, 1 hover, 2 pressed
+        self._max_pushing = False
+        self._resize = None
+        self._moving = False
+        self._unsaved = ""  # the page's "there are unsaved edits" message ("" = none); the closing event uses it
+        self._close_confirmed = False  # the page's own close button already asked: don't ask a second time
+        self._asking = False
+
+    # ---- window handle / state ----
+    def _hwnd(self):
+        if sys.platform != "win32":
+            return None
+        try:
+            return int(self._window.native.Handle.ToInt64())
+        except Exception:  # noqa: BLE001 - fall back to finding the window by title
+            return winctl.find_window(TITLE)
+
+    def _apply_resizable_frame(self):
+        """Keep WS_THICKFRAME (without drawing a frame). Window managers (FancyZones...) use it to decide whether a
+        window can be resized. On Windows 11 the native frame is kept so Snap Layouts can appear."""
+        if not self._custom or self._window is None:
+            return
+        try:
+            hwnd = self._hwnd()
+            if hwnd:
+                winctl.install_resizable_frame(hwnd, keep_native_frame=winctl.snap_layouts_supported())
+        except Exception as e:  # noqa: BLE001 - only costs "resizable by window managers"; never crash
+            print(f"cannot set the resizable-window style: {e}", file=sys.stderr)
+
+    def _on_shown(self):
+        self._apply_resizable_frame()
+
+    def _sync_maximized(self):
+        if self._custom:
+            hwnd = self._hwnd()
+            if hwnd:
+                self._maximized = winctl.is_zoomed(hwnd)
+
+    def window_state(self):
+        self._sync_maximized()
+        return {"custom": self._custom, "maximized": self._maximized}
+
+    # ---- the custom window buttons ----
+    def window_minimize(self):
+        if self._custom and self._window is not None:
+            self._window.minimize()
+
+    def window_toggle_maximize(self):
+        """Always the system maximize (button, Win+Up, snapping, Snap Layouts, FancyZones): it keeps the native frame
+        right, and restoring returns to the previous size and position."""
+        hwnd = self._hwnd() if self._custom else None
+        if hwnd:
+            if winctl.is_zoomed(hwnd):
+                winctl.restore(hwnd)
+                self._maximized = False
+            else:
+                winctl.maximize(hwnd)
+                self._maximized = True
+        return self.window_state()
+
+    def window_close(self):
+        if self._window is not None:
+            self._close_confirmed = True  # the page already confirmed (it asks first when there are unsaved edits)
+            self._window.destroy()
+
+    # ---- exporting: the page builds the file through the server, then asks here where to save it ----
+    def save_file(self, filename, b64data):
+        """Show the system "save as" dialog and write the bytes there. Returns the path, or None if cancelled."""
+        import base64
+
+        import webview
+
+        name = Path(str(filename)).name or "export"
+        ext = Path(name).suffix.lower()
+        kinds = {".pdf": "PDF (*.pdf)", ".epub": "ePUB (*.epub)", ".adoc": "AsciiDoc (*.adoc)", ".zip": "Zip 壓縮檔 (*.zip)"}
+        save_type = webview.FileDialog.SAVE if hasattr(webview, "FileDialog") else webview.SAVE_DIALOG
+        chosen = self._window.create_file_dialog(
+            save_type, directory=str(Path.home() / "Documents"), save_filename=name, file_types=(kinds.get(ext, "所有檔案 (*.*)"),)
+        )
+        if not chosen:
+            return None
+        path = Path(chosen if isinstance(chosen, (str, Path)) else chosen[0])
+        if ext and path.suffix.lower() != ext:
+            path = path.with_name(path.name + ext)
+        path.write_bytes(base64.b64decode(b64data))
+        return str(path)
+
+    # ---- unsaved edits: closing by Alt+F4 / the taskbar never reaches the page, so the page reports in advance ----
+    def set_unsaved(self, message):
+        self._unsaved = str(message or "").strip()[:300]
+        return True
+
+    def _on_closing(self):
+        """pywebview's `closing` event (runs on the UI thread; returning False cancels the close).
+
+        With unsaved edits: cancel this close and ask the page instead; if the user confirms, the page calls
+        window_close. evaluate_js can't be called here (it would deadlock on the UI thread), so ask from a thread."""
+        if self._close_confirmed or not self._unsaved or sys.platform != "win32" or self._window is None:
+            return None
+        if not self._asking:
+            self._asking = True
+            threading.Thread(target=self._ask_close, name="ask-close", daemon=True).start()
+        return False
+
+    def _ask_close(self):
+        try:
+            hwnd = self._hwnd()
+            if hwnd and winctl.is_iconic(hwnd):
+                self._window.restore()  # closed from the taskbar while minimized: show the window so the user can answer
+            shown = self._window.evaluate_js("(window.askLeaveThenClose ? (window.askLeaveThenClose(), true) : false)")
+            if shown is not True:
+                raise RuntimeError("the page did not respond")
+        except Exception:  # noqa: BLE001
+            try:
+                ok = bool(self._window.create_confirmation_dialog(TITLE, self._unsaved))
+            except Exception:  # noqa: BLE001
+                ok = True  # never make the program impossible to close
+            if ok:
+                self.window_close()
+        finally:
+            self._asking = False
+
+    # ---- moving: the drag itself is pywebview's (.pywebview-drag-region); we only tell the system ----
+    def window_move_begin(self):
+        """FancyZones shows its zones (Shift-drag) and snaps the window in only if it hears the move-start / move-end events."""
+        hwnd = self._hwnd() if self._custom and not self._maximized else None
+        if hwnd and not self._moving:
+            self._moving = True
+            winctl.notify_move_size(hwnd, True)
+
+    def window_move_end(self):
+        if self._moving:
+            self._moving = False
+            hwnd = self._hwnd()
+            if hwnd:
+                winctl.notify_move_size(hwnd, False)
+
+    # ---- edge resizing: the page calls begin on pointerdown, reports movement (physical px), then end ----
+    def resize_begin(self, edge, dpr=1.0):
+        self._sync_maximized()
+        hwnd = self._hwnd() if self._custom and not self._maximized else None
+        if hwnd and edge in winctl.EDGES:
+            self._resize = {"hwnd": hwnd, "rect": winctl.get_rect(hwnd), "dpr": max(0.5, min(float(dpr), 8.0)), "seq": 0}
+
+    def resize_to(self, edge, dx, dy, seq):
+        rs = self._resize
+        if not rs or edge not in winctl.EDGES or int(seq) <= rs["seq"]:  # bridge calls may arrive out of order: drop old ones
+            return
+        rs["seq"] = int(seq)
+        min_w, min_h = (int(v * rs["dpr"]) for v in MIN_WINDOW_SIZE)
+        winctl.set_rect(rs["hwnd"], *winctl.resized_rect(rs["rect"], edge, dx, dy, min_w, min_h))
+
+    def resize_end(self):
+        self._resize = None
+
+    # ---- Windows 11 Snap Layouts on the maximize button (see docs/en/windows-titlebar.md) ----
+    def set_max_button(self, left, top, width, height, dpr):
+        """The page reports where its maximize button is (CSS px; width or height 0 = not on screen). Windows 11 needs a
+        transparent child window over that spot (WebView2 keeps the mouse away from the top-level window)."""
+        if not self._custom or not winctl.snap_layouts_supported() or self._window is None:
+            return False
+        try:
+            left, top, width, height, dpr = (float(v) for v in (left, top, width, height, dpr))
+        except (TypeError, ValueError):
+            return False
+        if not all(map(math.isfinite, (left, top, width, height, dpr))) or not 0.5 <= dpr <= 8 or not 0 <= width <= 400 or not 0 <= height <= 200:
+            return False
+        if width < 1 or height < 1:
+            self._max_rect = None
+        else:
+            self._max_rect = (round(left * dpr), round(top * dpr), max(1, round(width * dpr)), max(1, round(height * dpr)))
+        return self._place_max_overlay()
+
+    def _place_max_overlay(self):
+        """The overlay must be created and used on the UI thread, so hop over to it."""
+        if self._window is None or sys.platform != "win32" or not winctl.snap_layouts_supported():
+            return False
+        hwnd = self._hwnd()
+        if not hwnd:
+            return False
+        rect = self._max_rect
+
+        def run():
+            try:
+                winctl.place_max_button_overlay(hwnd, rect, self._push_max_state)
+            except Exception as e:  # noqa: BLE001 - only the flyout is lost; the button itself still works
+                print(f"cannot place the maximize-button overlay: {e}", file=sys.stderr)
+
+        try:
+            from System import Func, Type
+
+            self._window.native.Invoke(Func[Type](run))
+        except Exception as e:  # noqa: BLE001
+            print(f"cannot switch to the UI thread: {e}", file=sys.stderr)
+            return False
+        return True
+
+    def _push_max_state(self, state):
+        """The overlay (UI thread) reports hover / pressed. Tell the page from a worker thread (evaluate_js on the UI
+        thread deadlocks) and only ever push the latest state, so fast transitions cannot arrive out of order."""
+        self._max_state = state
+        if self._max_pushing:
+            return
+        self._max_pushing = True
+
+        def worker():
+            sent = None
+            try:
+                while sent != self._max_state:
+                    sent = self._max_state
+                    self._window.evaluate_js(f"window.__maxButtonState && window.__maxButtonState({int(sent)})")
+            except Exception:  # noqa: BLE001 - the page is gone
+                pass
+            finally:
+                self._max_pushing = False
+
+        threading.Thread(target=worker, name="max-button-state", daemon=True).start()
+
+
+def run_desktop(data: Path | None = None, native_titlebar: bool = False) -> int:
+    try:
+        import webview
+    except ImportError:
+        print("桌面模式需要 pywebview：uv sync --extra desktop（或改用瀏覽器模式：pdftran serve）", file=sys.stderr)
+        return 1
+    import uvicorn
+
+    data = data or data_dir()
+    migrate_legacy_data(data)
+    data.mkdir(parents=True, exist_ok=True)
+
+    lock = _acquire_single_instance()
+    if lock is None:
+        print("PDFTran 已經在執行中。", file=sys.stderr)
+        return 1
+
+    _enable_per_monitor_dpi()
+    _set_app_user_model_id()
+
+    token = secrets.token_urlsafe(32)  # per launch; other local programs can't use the API without it
+    port = _free_port()
+    server = uvicorn.Server(
+        uvicorn.Config(create_app(data, token=token), host="127.0.0.1", port=port, log_level="warning")
+    )
+    thread = threading.Thread(target=server.run, name="backend", daemon=True)
+    thread.start()
+    deadline = time.time() + 30
+    while not server.started and thread.is_alive() and time.time() < deadline:
+        time.sleep(0.05)
+    if not server.started:
+        print(f"伺服器啟動失敗，詳細原因請看記錄檔：{data / 'pdftran.log'}", file=sys.stderr)
+        lock.close()
+        return 1
+
+    try:
+        # No system title bar on Windows: the toolbar doubles as the title bar (docs/en/windows-titlebar.md).
+        # macOS / Linux keep the system title bar (their frameless support is untested), and so does --native-titlebar.
+        custom = sys.platform == "win32" and not native_titlebar
+        api = _DesktopApi(custom_chrome=custom)
+        # easy_drag=False: the default "drag from anywhere" would swallow text selection and sliders; only
+        # .pywebview-drag-region (empty toolbar space) drags, and DIRECT_TARGET_ONLY keeps buttons inside it clickable.
+        webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True
+        api._window = webview.create_window(
+            TITLE, f"http://127.0.0.1:{port}/?token={token}", width=1360, height=860, min_size=MIN_WINDOW_SIZE,
+            js_api=api, frameless=custom, easy_drag=False,
+        )
+        api._window.events.shown += api._on_shown
+        api._window.events.closing += api._on_closing
+        # private_mode=False + storage_path: the web view's cache lives in the data folder, not the install dir.
+        # icon: title bar / taskbar icon (without it Windows shows python.exe's icon when run from source).
+        webview.start(private_mode=False, storage_path=str(data / "webview"), icon=str(icon_path()))
+    except Exception as e:  # noqa: BLE001
+        if not FROZEN:
+            raise  # from source, show the full traceback
+        return _report_failure(e, data)
+    finally:
+        server.should_exit = True
+        thread.join(timeout=5)
+        lock.close()
+    return 0
+
+
+def main() -> int:
+    return run_desktop(native_titlebar='--native-titlebar' in sys.argv[1:])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
