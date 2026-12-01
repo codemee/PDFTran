@@ -152,6 +152,8 @@ jobs:
   dmg:
     name: 打包 macOS App（Apple 晶片）
     needs: test
+    # GitHub 的 macOS 執行器有時排不到（容量不足）：這個工作失敗或被取消，不擋 PyPI 與 Windows 版的發布，dmg 之後補上
+    continue-on-error: true
     runs-on: macos-14 # Apple 晶片（arm64）；不提供 Intel 版
     steps:
       - uses: actions/checkout@v7
@@ -224,7 +226,7 @@ jobs:
   publish-pypi:
     name: 發布到 PyPI
     # 只有推送標籤才會發布；手動試跑不會
-    if: github.event_name == 'push'
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.test.result == 'success' && needs.dist.result == 'success' && needs.exe.result == 'success' }}
     needs: [test, dist, exe, dmg]
     runs-on: ubuntu-latest
     environment:
@@ -246,7 +248,7 @@ jobs:
   github-release:
     name: 建立 GitHub Release
     # 只有推送標籤才會建立；手動試跑不會
-    if: github.event_name == 'push'
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.test.result == 'success' && needs.dist.result == 'success' && needs.exe.result == 'success' }}
     needs: [test, dist, exe, dmg]
     runs-on: ubuntu-latest
     permissions:
