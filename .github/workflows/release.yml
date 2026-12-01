@@ -16,6 +16,9 @@ on:
 permissions:
   contents: read
 
+env:
+  UV_PYTHON: "3.14" # 固定 Python 版本：runner 預設可能是更新的版本，而 onnxruntime（PyMuPDF 的相依）還沒有它的套件
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
