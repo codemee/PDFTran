@@ -154,7 +154,8 @@ jobs:
     needs: test
     # GitHub 的 macOS 執行器有時排不到（容量不足）：這個工作失敗或被取消，不擋 PyPI 與 Windows 版的發布，dmg 之後補上
     continue-on-error: true
-    runs-on: macos-14 # Apple 晶片（arm64）；不提供 Intel 版
+    timeout-minutes: 30
+    runs-on: macos-15 # Apple 晶片（arm64）；不提供 Intel 版
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.3
