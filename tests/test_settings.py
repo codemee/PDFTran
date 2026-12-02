@@ -1,6 +1,6 @@
 from fastapi.testclient import TestClient
 
-from pdftran.server import create_app
+from pdftran.server import STATIC, create_app
 
 
 def test_settings_and_missing_key(sample_pdf, tmp_path, monkeypatch):
@@ -61,3 +61,42 @@ def test_image_and_table_zoom_are_clamped_and_persisted(tmp_path, monkeypatch):
     c.put("/api/settings", json={"table_zoom": 0.7})
     again = TestClient(create_app(tmp_path)).get("/api/settings").json()
     assert again["table_zoom"] == 0.7 and again["image_zoom"] == 2.5  # survives a restart
+
+def test_language_and_theme_are_persisted_and_injected_into_the_page(tmp_path, monkeypatch):
+    monkeypatch.setattr("pdftran.credentials.load_key", lambda: None)
+    c = TestClient(create_app(tmp_path))
+    s = c.get("/api/settings").json()
+    assert s["lang"] == "auto" and s["theme"] == "auto"                  # default: follow the system
+    s = c.put("/api/settings", json={"lang": "en", "theme": "dark"}).json()
+    assert s["lang"] == "en" and s["theme"] == "dark"
+    s = c.put("/api/settings", json={"lang": "fr", "theme": "pink"}).json()  # nonsense -> auto
+    assert s["lang"] == "auto" and s["theme"] == "auto"
+    c.put("/api/settings", json={"lang": "zh-TW", "theme": "light"})
+    again = TestClient(create_app(tmp_path))
+    assert again.get("/api/settings").json()["lang"] == "zh-TW"          # survives a restart
+    page = again.get("/").text
+    assert '"lang": "zh-TW"' in page and '"theme": "light"' in page and "<!--PREFS-->" not in page  # first paint is right
+    assert "<!--PREFS-->" in (STATIC / "index.html").read_text(encoding="utf-8")
+
+
+def test_i18n_dictionaries_have_the_same_keys_and_every_used_key_exists():
+    import re
+
+    src = (STATIC / "i18n.js").read_text(encoding="utf-8")
+    zh, en = src.split('  en: {', 1)
+    keys = lambda block: set(re.findall(r"\b([a-z][a-z0-9_]*):\s*[\"'`]", block))
+    kz, ke = keys(zh), keys(en)
+    assert kz == ke, (kz ^ ke)
+    used = set()
+    for f in STATIC.glob("*.js"):
+        if f.name != "i18n.js":
+            used |= set(re.findall(r"\bt\(\s*\"([a-z0-9_]+)\"", f.read_text(encoding="utf-8")))
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    for m in re.findall(r'data-i18n(?:-html)?="([a-z0-9_]+)"', html):
+        used.add(m)
+    for m in re.findall(r'data-i18n-attr="([^"]+)"', html + (STATIC / "app.js").read_text(encoding="utf-8")):
+        used |= {pair.split(":")[1] for pair in m.split(";")}
+    used.discard("st_")  # built as "st_" + status\n    used |= {"st_" + s for s in ("pending", "running", "done", "stale", "error")}
+    assert used - kz == set(), used - kz
+
+

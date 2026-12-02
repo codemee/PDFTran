@@ -2,6 +2,7 @@
 
 Usage: animation_shots.py <out_dir>   (starts its own server on a temp data folder; no API key, no real data touched)
 """
+import os
 import sys
 import tempfile
 import threading
@@ -37,7 +38,7 @@ time.sleep(1.5)
 
 with sync_playwright() as p:
     b = p.chromium.launch(channel="msedge")
-    pg = b.new_page(viewport={"width": 1280, "height": 760})
+    pg = b.new_page(viewport={"width": 1280, "height": 760}, locale=os.environ.get("SHOT_LOCALE", "zh-TW"))
     errs = []
     pg.on("pageerror", lambda e: errs.append(str(e)))
     pg.goto("http://127.0.0.1:8803/")

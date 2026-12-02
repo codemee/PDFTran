@@ -4,7 +4,7 @@
 
 Translate text-based PDFs into **Traditional Chinese AsciiDoc**, and review them side by side: original PDF page on the left, translation on the right.
 
-![Side-by-side view](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/main.png)
+![Side-by-side view](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/main.en.png)
 
 ## Features
 
@@ -31,7 +31,7 @@ Translate text-based PDFs into **Traditional Chinese AsciiDoc**, and review them
 uv sync
 ```
 
-Enter the API key with the **API key** button (the key icon, top right) in the UI, or set the `ANTHROPIC_API_KEY` environment variable beforehand.
+Enter the API key with the **API key** button (the key icon, in the "…" panel at the top right) in the UI, or set the `ANTHROPIC_API_KEY` environment variable beforehand.
 
 ## Usage
 
@@ -62,7 +62,7 @@ uv run pdftran
 
 ### 2. Toolbar
 
-![Toolbar](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/toolbar.png)
+![Toolbar](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/toolbar.en.png)
 
 Buttons are icons only: **hover an icon to see its label** (tooltip). Each function sits where it belongs:
 
@@ -77,12 +77,38 @@ Buttons are icons only: **hover an icon to see its label** (tooltip). Each funct
 | | Refresh (orange icon) | Re-translate affected pages (appears after a glossary edit; the corner number = pages) |
 | | Image (toggle) | Attach the whole page picture when translating (off by default; a light-blue fill when on; costs more, see below) |
 | | Book | Glossary |
-| | ◀ ▶ and "page N / M" | Paging (at the right of that column) |
+| | ◀ ▶ and "page N / M" | Paging (at the right of that column); **type a page number** into the middle box and press Enter to jump there (out-of-range numbers stop at the first / last page; Esc cancels) |
 | The *translation* row | A−　14　A+ | **Font size of the translation** (11–28 px); click the number to reset to the default 14; the setting is remembered |
 | | Down arrow | Export to PDF / ePUB / AsciiDoc (only once everything is translated) |
-| Top right | Key | API key (the model can also be changed in its dialog); the dot in its corner: green = set, red = not set |
+| Top right | "…" | Opens a panel with the three items below (each with a text label) |
+| In the "…" panel | Globe / "中" / "EN" | **UI language** (three states, see below) |
+| | Half circle / sun / moon | **Colour theme** (three states, see below) |
+| | Key | API key (the model can also be changed in its dialog); the dot on the "…" button and next to the key: green = set, red = not set |
 
 The font size applies to both the viewer and the graphical editor; headings scale with it.
+
+![The "…" panel](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/more-panel.en.png)
+
+**In a narrow window**: the project list's right edge lines up with the right edge of the PDF pane; when the project buttons after it (open, import, export, remove) do not fit, they move into a "»" panel next to the list. The minimum window width is 710 px.
+
+### UI language and colour theme
+
+Same mechanism, icons and palette as the sibling project [TubeTran](https://github.com/codemee/tubetran): two **three-state buttons** in the "…" panel at the top right; each click goes to the next state and the icon shows the current one.
+
+| Button | States (in order) | Icon |
+|---|---|---|
+| UI language | Follow system (default) → 繁體中文 → English | globe → 中 → EN |
+| Colour theme | Follow system (default) → Light → Dark | half-filled circle → sun → moon |
+
+![Dark theme with the English UI](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/theme-dark.en.png)
+
+- The light theme is the palette of every other screenshot here (blue accent, yellow primary buttons).
+
+- **Follow system**: the language comes from the system / browser language (Chinese → Traditional Chinese, anything else → English); the theme follows the system's light / dark setting and changes as soon as the system does.
+- **Dark palette**: deep violet background, purple accent, neon-green highlights and orange warnings, the same as TubeTran's dark theme. PDF pages and figures stay on white.
+- It only affects the **interface**: the translation is always Traditional Chinese. In the English UI, the backend's error messages are shown in English (technical messages without a mapping stay as they are).
+- The choice is saved in `settings.json`, so it is remembered next time (including in the desktop app, whose port changes on every launch). Pick "Follow system" again to go back to the default.
+- 中文說明：[README.md](https://github.com/codemee/PDFTran/blob/main/README.md)
 ### Pictures
 
 ![Pictures in the translation](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/figures.png)
@@ -282,20 +308,21 @@ The scheduler watches for newly created Pods...
 
 | Item | How |
 |---|---|
-| API key, model | the **API key** button (key icon, top right; see below), or env var `ANTHROPIC_API_KEY` |
+| API key, model | the **API key** button (key icon, in the "…" panel at the top right; see below), or env var `ANTHROPIC_API_KEY` |
 | Model | env var `PDFTRAN_MODEL` (default `claude-sonnet-5-5`) or `translate --model` |
 | Data folder | env var `PDFTRAN_DATA_DIR`, or `uv run pdftran --data-dir D:\out serve` |
+| UI language, colour theme | the two buttons in the "…" panel at the top right (see "UI language and colour theme"); stored in `settings.json` as `lang` (`auto` / `zh-TW` / `en`) and `theme` (`auto` / `light` / `dark`) |
 | Port | `serve --port 9000` |
 | Try the UI without API calls | set `PDFTRAN_FAKE=1` (placeholder text instead of real translation) |
 
-![Settings](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/settings.png)
+![Settings](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/settings.en.png)
 
 - The key is stored in the **OS credential store** (Windows Credential Manager / macOS Keychain / Linux Secret Service) and reused on the next launch; it is **never** written to project files or `settings.json`.
 - **清除金鑰** (Clear key) also deletes it from the credential store.
 - If no credential store is available (e.g. headless Linux), the key only lives in memory for that run, and the settings dialog says so.
-- **Model list**: once you type or paste a key, PDFTran asks Anthropic which **models that key can use** and offers them in a dropdown (the saved model is pre-selected). A wrong key is reported at once ("invalid key or no permission"), so you can check a key before saving it. The refresh icon fetches the list again. If the list can't be fetched, or you want a model that isn't listed, choose "Other" and type the model name.
+- **Model list**: once you type or paste a key, PDFTran asks Anthropic which **models that key can use** and offers them in a dropdown (the saved model is pre-selected). A wrong key is reported at once ("invalid key or no permission"), so you can check a key before saving it. The refresh icon fetches the list again. You can **only pick from that queried list** (no free typing); when the list can't be fetched (no key, network problem) the dropdown is disabled and shows just the current model, which keeps being used.
 - **Attach the whole page picture when translating** (**off** by default): click the **image icon** next to the translation tools in the *original PDF* row to switch it on or off (it gets a light-blue fill when on); no need to open the settings dialog. Normally only the **text** extracted from the PDF is sent to the model; when on, each page also carries its picture (a JPEG, long edge 1400 px) so the model can judge table structure, multi-column reading order, which caption belongs to which figure, and code indentation. The text stays the **source of truth**: words that appear only in the picture are not translated. The cost: about 2,000 more input tokens per page, and it is somewhat slower. Useful for table-heavy or complex layouts; the setting is read each time you press Start.
-- Clicking Start without a key opens the settings dialog automatically; the small dot on the settings icon is green when ready and red when no key is set.
+- Clicking Start without a key opens the settings dialog automatically; the small dot on the "…" button (and on the key in the panel) is green when ready and red when no key is set.
 
 ## Limitations
 

@@ -17,7 +17,7 @@
   function paint() {
     root.classList.toggle("maxed", maximized);
     maxBtn.dataset.state = maximized ? "restore" : "max";
-    maxBtn.setAttribute("aria-label", maximized ? "還原" : "最大化");
+    maxBtn.setAttribute("aria-label", t(maximized ? "win_restore" : "win_max"));
     for (const el of dragTargets()) el.classList.toggle("pywebview-drag-region", !maximized);
     $("resize-handles").hidden = maximized;
     reportMaxButton();
@@ -101,13 +101,15 @@
 
   // Closing with unsaved edits. The close button asks here; Alt+F4 / the taskbar never reach the page, so the page
   // also reports its state to the backend in advance (set_unsaved), which cancels that close and calls askLeaveThenClose.
-  const UNSAVED = "有尚未儲存的修改，確定要關閉視窗嗎？";
+  const unsavedMsg = () => t("unsaved_close"); // read when needed: the UI language can change
   const hasUnsaved = () => !!(window.pdftranHasUnsaved && window.pdftranHasUnsaved());
   window.askLeaveThenClose = () => {
     // Asynchronous: the backend waits for this call to return, and confirm() blocks until the user answers.
-    setTimeout(() => { if (confirm(UNSAVED)) api.window_close(); }, 0);
+    setTimeout(() => { if (confirm(unsavedMsg())) api.window_close(); }, 0);
     return true;
   };
+
+  window.repaintDesktop = () => { if (maxBtn) maxBtn.setAttribute("aria-label", t(maximized ? "win_restore" : "win_max")); };
 
   async function init() {
     if (api) return;
@@ -123,22 +125,22 @@
     setupResize();
     $("win-min").addEventListener("click", () => api.window_minimize());
     maxBtn.addEventListener("click", toggleMax);
-    $("win-close").addEventListener("click", () => { if (!hasUnsaved() || confirm(UNSAVED)) api.window_close(); });
+    $("win-close").addEventListener("click", () => { if (!hasUnsaved() || confirm(unsavedMsg())) api.window_close(); });
     topbar.addEventListener("dblclick", (e) => { if (e.target.classList.contains("pywebview-drag-region")) toggleMax(); });
     setupDrag();
     let reported = "";
     setInterval(() => { // keep the backend's idea of "unsaved edits" current (cheap: only editing cards are examined)
-      const now = hasUnsaved() ? UNSAVED : "";
+      const now = hasUnsaved() ? unsavedMsg() : "";
       if (now !== reported) { reported = now; api.set_unsaved(now); }
     }, 800);
     // the size can be changed from outside (window managers, snapping): re-check, so the button and handles stay right
-    let t = 0;
+    let resizeTimer = 0;
     new ResizeObserver(reportMaxButton).observe(topbar);
     window.addEventListener("resize", reportMaxButton);
     setInterval(reportMaxButton, 2000); // safety net: the position may also change by font loading or zoom
     window.addEventListener("resize", () => {
-      clearTimeout(t);
-      t = setTimeout(async () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(async () => {
         try { const st = await api.window_state(); if (!!st.maximized !== maximized) { maximized = !!st.maximized; paint(); } } catch (_) {}
       }, 150);
     });

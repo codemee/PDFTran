@@ -25,6 +25,8 @@ STATIC = Path(__file__).parent / "static"
 DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE = 14, 11, 28
 
 
+LANGS = ("auto", "zh-TW", "en")  # UI language: auto = follow the system / browser language
+THEMES = ("auto", "light", "dark")  # colour theme: auto = follow the system
 IMAGE_ZOOM = (0.5, 2.5)
 TABLE_ZOOM = (0.5, 1.5)
 
@@ -69,10 +71,12 @@ def create_app(
     demo = bool(os.environ.get("PDFTRAN_FAKE"))
     # settings.json holds preferences only (model name, translation font size). The API key lives in the OS
     # credential store (never in a plain file); if none is available it stays in memory for this session.
-    settings: dict = {"api_key": None if demo else credentials.load_key(), "model": None, "font_size": None, "page_images": False, "image_zoom": None, "table_zoom": None}
+    settings: dict = {"api_key": None if demo else credentials.load_key(), "model": None, "font_size": None, "page_images": False, "image_zoom": None, "table_zoom": None, "lang": "auto", "theme": "auto"}
     key_persisted = bool(settings["api_key"])
     try:
         saved = json.loads(settings_file.read_text(encoding="utf-8"))
+        settings["lang"] = saved.get("lang") if saved.get("lang") in LANGS else "auto"
+        settings["theme"] = saved.get("theme") if saved.get("theme") in THEMES else "auto"
         settings["model"] = saved.get("model") or None
         settings["font_size"] = _clamp_font(saved.get("font_size"))
         settings["page_images"] = saved.get("page_images") is True
@@ -84,7 +88,7 @@ def create_app(
     def save_prefs() -> None:
         settings_file.write_text(
             json.dumps(
-                {k: settings[k] for k in ("model", "font_size", "page_images", "image_zoom", "table_zoom")},
+                {k: settings[k] for k in ("model", "font_size", "page_images", "image_zoom", "table_zoom", "lang", "theme")},
                 ensure_ascii=False,
             ),
             encoding="utf-8",
@@ -132,6 +136,8 @@ def create_app(
             "image_zoom": settings["image_zoom"] or 1.0,  # multiplier on top of the font-size scaling of figures
             "table_zoom": settings["table_zoom"] or 1.0,  # … and of tables
             "page_images": settings["page_images"],  # also send each page's picture to the model (off by default)
+            "lang": settings["lang"],  # UI language: auto / zh-TW / en
+            "theme": settings["theme"],  # colour theme: auto / light / dark
         }
 
     @app.put("/api/settings")
@@ -158,6 +164,10 @@ def create_app(
         if "page_images" in body:
             settings["page_images"] = body["page_images"] is True  # anything but a real true means off
             save_prefs()
+        for key, allowed in (("lang", LANGS), ("theme", THEMES)):
+            if key in body:
+                settings[key] = body[key] if body[key] in allowed else "auto"
+                save_prefs()
         return settings_get()
 
     @app.post("/api/models")
@@ -351,6 +361,16 @@ def create_app(
                 await asyncio.sleep(0.2)
 
         return StreamingResponse(gen(), media_type="text/event-stream")
+
+    @app.get("/")
+    @app.get("/index.html")
+    def index():
+        """index.html with the saved language / theme injected, so the first paint is already right (the desktop
+        window's port changes on every launch, so the browser's localStorage cannot be relied on)."""
+        page = (STATIC / "index.html").read_text(encoding="utf-8")
+        prefs = json.dumps({"lang": settings["lang"], "theme": settings["theme"]})
+        return Response(page.replace("<!--PREFS-->", f"<script>window.__PREFS={prefs}</script>"), media_type="text/html",
+                        headers={"Cache-Control": "no-cache"})
 
     app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
     return app

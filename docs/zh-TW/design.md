@@ -239,3 +239,20 @@ uv run pytest
 ```
 
 涵蓋：抽取與頁眉頁尾移除、尾段判斷、承接鏈、前頁上下文傳入、續跑、術語鎖定與受影響頁、API 流程（以假翻譯器，不呼叫 Claude）。
+
+
+## 介面語言與配色主題（`static/i18n.js`、`app.js`）
+
+移植自姊妹專案 TubeTran（鍵名、圖示、配色都沿用）。只改變**介面**；翻譯目標永遠是繁體中文。
+
+| 項目 | 做法 |
+|---|---|
+| 偏好 | `lang` = `auto`／`zh-TW`／`en`，`theme` = `auto`／`light`／`dark`；`auto` ＝ 跟隨系統。存在 `settings.json`（`PUT /api/settings`，不合法的值一律當 `auto`），因為桌面視窗每次啟動連接埠都不同；同時鏡射到 `localStorage`（`lang`、`theme`） |
+| 首次繪製 | `GET /` 回傳的 `index.html` 會把 `<!--PREFS-->` 換成 `window.__PREFS = {lang, theme}`；`<head>` 裡的內嵌腳本在任何 CSS 繪製前先設好 `data-theme`、`<html lang>`、`data-lang`（不閃爍） |
+| 配色 | `style.css` 的 CSS 變數。淺色＝原本的配色；深色＝TubeTran 的配色（深紫／紫／螢光綠／橘），寫在 `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }` 與 `:root[data-theme="dark"]`。`auto` 不設 `data-theme`，由系統決定。PDF 頁面與圖片維持白底 |
+| 文字 | `i18n.js`：`I18N["zh-TW" \| "en"]`、`t(key, params)`（`{name}` 佔位）、`applyStaticI18n()` 處理 `data-i18n`（文字）、`data-i18n-html`、`data-i18n-attr="屬性:key;屬性:key"` |
+| 後端訊息 | 線上傳的仍是中文。`api()` 把 `detail` 經過 `serverMsg()`（正規表示式對照表 `SERVER_MSG_EN`；沒有對照的維持原文），並把原文放在 `error.raw`，給不能依賴語言的判斷使用（例如「缺金鑰」→ 開啟設定） |
+| 切換 | 兩個按鈕依 `auto → … → auto` 循環（CSS 依 `data-state` 顯示圖示）。`repaintLang()` 重畫所有「寫死了語言」的內容：靜態文字、專案清單、狀態列、按鈕提示、頁面卡片、開啟中的圖形編輯器（`GEditor.relang()`） |
+| 測試 | `tests/test_settings.py`：偏好的儲存／過濾、`PREFS` 注入、兩份字典鍵名完全一致，且 HTML／JS 用到的鍵都存在 |
+
+新增語言：在 `I18N` 加字典，並擴充 `getLangPref`、`LANG_ORDER`、`server.py` 的 `LANGS` 與按鈕圖示。

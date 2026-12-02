@@ -188,12 +188,15 @@ export class GEditor {
     this.blocks.forEach((b, idx) => this.host.appendChild(this.buildBlock(b, idx)));
     const bar = document.createElement("div");
     bar.className = "gadd";
-    bar.innerHTML = "<span>新增：</span>" + [["paragraph", "段落"], ["heading", "標題"], ["list", "清單"], ["code", "程式碼"]]
-      .map(([t, l]) => `<button data-add="${t}">＋ ${l}</button>`).join("");
-    bar.onclick = (e) => { const t = e.target.dataset.add; if (t) this.insert(this.blocks.length, this.make(t)); };
+    bar.innerHTML = `<span>${t("ge_add")}</span>` + [["paragraph", t("ge_para")], ["heading", t("ge_add_h")], ["list", t("ge_add_l")], ["code", t("ge_code")]]
+      .map(([k, l]) => `<button data-add="${k}">＋ ${l}</button>`).join("");
+    bar.onclick = (e) => { const k = e.target.dataset.add; if (k) this.insert(this.blocks.length, this.make(k)); };
     this.host.appendChild(bar);
     if (focus != null) this.focusBlock(focus);
   }
+
+  /** The UI language changed: draw the blocks again (what was typed is kept). */
+  relang() { this.collect(); this.render(); }
 
   make(type) {
     if (type === "heading") return newBlock("heading", { level: 2, text: "" });
@@ -207,17 +210,17 @@ export class GEditor {
     el.className = `blk blk-${b.type}`;
     b.el = el;
     if (b.type === "span") {
-      el.innerHTML = `<div class="span-div">↓ 以下段落延續到第 ${b.to} 頁（保留此標記）</div>`;
+      el.innerHTML = `<div class="span-div">${escapeHtml(t("ge_span", { n: b.to }))}</div>`;
       return el;
     }
     const editable = ["heading", "paragraph", "list"].includes(b.type);
     const tools = document.createElement("div");
     tools.className = "blk-tools";
-    tools.innerHTML = `<button data-a="up" title="上移">↑</button><button data-a="down" title="下移">↓</button>` +
-      (editable ? `<select class="blk-type" title="區塊類型">${[
-        ["paragraph", "段落"], ["h2", "標題 2"], ["h3", "標題 3"], ["h4", "標題 4"], ["ul", "清單"], ["ol", "編號清單"],
-      ].map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select>` : `<span class="blk-label">${b.type === "code" ? "程式碼" : "原始碼"}</span>`) +
-      `<button data-a="del" title="刪除此區塊">🗑</button>`;
+    tools.innerHTML = `<button data-a="up" title="${t("ge_up")}">↑</button><button data-a="down" title="${t("ge_down")}">↓</button>` +
+      (editable ? `<select class="blk-type" title="${t("ge_type")}">${[
+        ["paragraph", t("ge_para")], ["h2", t("ge_h2")], ["h3", t("ge_h3")], ["h4", t("ge_h4")], ["ul", t("ge_ul")], ["ol", t("ge_ol")],
+      ].map(([v, l]) => `<option value="${v}">${l}</option>`).join("")}</select>` : `<span class="blk-label">${b.type === "code" ? t("ge_code") : t("ge_rawlabel")}</span>`) +
+      `<button data-a="del" title="${t("ge_del")}">🗑</button>`;
     if (editable) tools.querySelector("select").value = this.typeKey(b);
     tools.onclick = (e) => {
       const a = e.target.dataset.a;
@@ -252,6 +255,7 @@ export class GEditor {
     const ce = document.createElement("div");
     ce.className = "ce " + extra;
     ce.contentEditable = "true";
+    ce.dataset.ph = t("ge_empty");
     ce.spellcheck = false;
     ce.innerHTML = inlineToHtml(text || "");
     ce.addEventListener("input", () => { b.dirty = true; });
@@ -287,15 +291,15 @@ export class GEditor {
     main.innerHTML = "";
     const view = document.createElement("div");
     view.className = "raw-view";
-    view.title = "點一下編輯原始碼";
-    view.innerHTML = this.convert(srcOf(b)) || "<em>（空白）</em>";
+    view.title = t("ge_edit_raw");
+    view.innerHTML = this.convert(srcOf(b)) || `<em>${t("ge_blank")}</em>`;
     const ta = document.createElement("textarea");
     ta.className = "raw-src";
     ta.spellcheck = false;
     ta.hidden = true;
     const done = document.createElement("button");
     done.className = "raw-done";
-    done.textContent = "完成";
+    done.textContent = t("ge_done");
     done.hidden = true;
     view.onclick = () => {
       ta.value = srcOf(b);
@@ -304,7 +308,7 @@ export class GEditor {
       ta.focus();
     };
     ta.oninput = () => { b.lines = ta.value.split("\n"); b.pre = []; b.dirty = true; ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 4, 360) + "px"; };
-    done.onclick = () => { view.innerHTML = this.convert(srcOf(b)) || "<em>（空白）</em>"; view.hidden = false; ta.hidden = true; done.hidden = true; };
+    done.onclick = () => { view.innerHTML = this.convert(srcOf(b)) || `<em>${t("ge_blank")}</em>`; view.hidden = false; ta.hidden = true; done.hidden = true; };
     main.append(view, ta, done);
   }
 
@@ -426,7 +430,7 @@ export class GEditor {
         sel.getRangeAt(0).insertNode(code);
       }
     } else if (cmd === "link") {
-      const url = prompt("連結網址：", "https://");
+      const url = prompt(t("ge_link"), "https://");
       if (url && url !== "https://") document.execCommand("createLink", false, url);
     }
     ce.dispatchEvent(new Event("input"));

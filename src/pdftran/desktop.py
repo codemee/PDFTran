@@ -100,7 +100,7 @@ def _report_failure(exc: BaseException, data: Path) -> int:
     return 1
 
 
-MIN_WINDOW_SIZE = (900, 600)
+MIN_WINDOW_SIZE = (710, 600)
 
 
 class _DesktopApi:

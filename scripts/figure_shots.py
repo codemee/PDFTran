@@ -7,6 +7,7 @@ Needs a PDFTran server running with PDFTRAN_FAKE=1 and an empty PDFTRAN_DATA_DIR
 Also writes samples/figure-demo.pdf (the sample itself).
 """
 import json
+import os
 import sys
 import time
 import urllib.request
@@ -75,7 +76,7 @@ time.sleep(3)
 
 with sync_playwright() as pw:
     b = pw.chromium.launch(channel="msedge")
-    pg = b.new_page(viewport={"width": 1280, "height": 760})
+    pg = b.new_page(viewport={"width": 1280, "height": 760}, locale=os.environ.get("SHOT_LOCALE", "zh-TW"))
     pg.goto(BASE)
     pg.wait_for_selector(".pdf-page canvas")
     pg.wait_for_selector(".tr-body .imageblock img")

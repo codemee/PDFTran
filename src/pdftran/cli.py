@@ -77,7 +77,7 @@ def selftest(data: Path) -> int:
             out["pythonnet_clr"] = f"FAIL: {type(e).__name__}: {e}"
     from .server import STATIC
 
-    for f in ("index.html", "app.js", "gedit.js", "vendor/pdf.min.mjs", "vendor/asciidoctor.min.js", "logo/pdftran.ico"):
+    for f in ("index.html", "app.js", "gedit.js", "i18n.js", "vendor/pdf.min.mjs", "vendor/asciidoctor.min.js", "logo/pdftran.ico"):
         if not (STATIC / f).exists():
             out[f"static/{f}"] = "FAIL: missing"
     out["version"] = (
@@ -173,3 +173,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

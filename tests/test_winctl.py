@@ -147,7 +147,7 @@ def test_resize_minimum_scales_with_dpi(api, monkeypatch):
     monkeypatch.setattr(winctl, "set_rect", lambda h, *r: rects.append(r))
     api.resize_begin("se", 2.0)
     api.resize_to("se", -5000, -5000, 1)
-    assert rects[-1][2:] == (1800, 1200)                  # MIN_WINDOW_SIZE (900, 600) x 2.0
+    assert rects[-1][2:] == (1420, 1200)                  # MIN_WINDOW_SIZE (710, 600) x 2.0
 
 
 def test_maximize_uses_the_system_maximize_and_restore_goes_back(api, monkeypatch):

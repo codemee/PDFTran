@@ -239,3 +239,20 @@ uv run pytest
 ```
 
 Covers extraction and header/footer removal, tail detection, carry chains, previous-page context, resume, glossary locking and affected pages, and the API flow (fake translator, no Claude calls).
+
+
+## UI language and colour theme (`static/i18n.js`, `app.js`)
+
+Ported from the sibling project TubeTran (same keys, icons, palette). Only the **interface** changes; the translation target stays Traditional Chinese.
+
+| Piece | How it works |
+|---|---|
+| Preference | `lang` = `auto` / `zh-TW` / `en`, `theme` = `auto` / `light` / `dark`; `auto` = follow the system. Saved in `settings.json` (`PUT /api/settings`, nonsense → `auto`) because the desktop window's port changes on every launch, and mirrored in `localStorage` (`lang`, `theme`) |
+| First paint | `GET /` returns `index.html` with `<!--PREFS-->` replaced by `window.__PREFS = {lang, theme}`; the inline script in `<head>` sets `data-theme`, `<html lang>` and `data-lang` before any CSS paints (no flash) |
+| Palette | CSS variables in `style.css`. Light = the original palette; dark = TubeTran's (violet / purple / neon green / orange) in `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }` and `:root[data-theme="dark"]`. `auto` sets no `data-theme`, so the system decides. PDF pages and figures stay white |
+| Text | `i18n.js`: `I18N["zh-TW" \| "en"]`, `t(key, params)` (`{name}` placeholders), `applyStaticI18n()` for `data-i18n` (text), `data-i18n-html`, `data-i18n-attr="attr:key;attr:key"` |
+| Backend messages | Still Chinese on the wire. `api()` passes `detail` through `serverMsg()` (regex table `SERVER_MSG_EN`; unknown messages stay as they are) and keeps the original in `error.raw` for logic that must not depend on the language (e.g. "key missing" → open settings) |
+| Switching | The two buttons cycle `auto → … → auto` (`data-state` picks the icon in CSS). `repaintLang()` redraws what was written with a language: static text, project list, status bar, button tips, page cards, open graphical editors (`GEditor.relang()`) |
+| Tests | `tests/test_settings.py`: preferences persisted / clamped, `PREFS` injected, both dictionaries have identical keys and every key used in HTML / JS exists |
+
+Adding a language: add a dictionary to `I18N`, extend `getLangPref`, `LANG_ORDER`, `LANGS` in `server.py` and the button icon.
