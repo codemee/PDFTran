@@ -117,6 +117,12 @@
     if (!api || !api.window_state) { api = null; return; }
     let s;
     try { s = await api.window_state(); } catch (_) { api = null; return; }
+    if (s.mac_unified) { // macOS: transparent title bar, the toolbar is the title bar; the system draws the traffic lights
+      root.classList.add("mac-unified");
+      for (const el of dragTargets()) el.classList.add("pywebview-drag-region");
+      topbar.addEventListener("dblclick", (e) => { if (e.target.classList.contains("pywebview-drag-region")) api.window_zoom(); });
+      return;
+    }
     if (!s.custom) return; // the system title bar is used: no custom buttons needed
     root.classList.add("custom-chrome");
     $("win-ctrls").hidden = false;

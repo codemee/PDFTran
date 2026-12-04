@@ -12,9 +12,10 @@ Windows 版桌面程式把系統標題列拿掉，改由**頂端工具列兼任�
 |---|---|---|
 | Windows（預設） | 自繪（本文件） | 網頁的 8 個透明把手＋系統的原生邊框 |
 | Windows（`--native-titlebar`） | 系統原生 | 系統處理 |
-| macOS、Linux | 系統原生 | 系統處理 |
+| macOS | 透明標題列，工具列兼任（見 [macOS 說明](macos-titlebar.md)） | 系統處理 |
+| Linux | 系統原生 | 系統處理 |
 
-macOS 與 Linux 的無框視窗沒有驗證過，所以不啟用。程式碼：[`desktop.py`](../../src/pdftran/desktop.py)（橋接）、[`winctl.py`](../../src/pdftran/winctl.py)（Win32）、[`static/desktop.js`](../../src/pdftran/static/desktop.js)（網頁端）。
+Linux 的無框視窗沒有驗證過，所以不啟用（macOS 不是無框，而是透明標題列）。程式碼：[`desktop.py`](../../src/pdftran/desktop.py)（橋接）、[`winctl.py`](../../src/pdftran/winctl.py)（Win32）、[`static/desktop.js`](../../src/pdftran/static/desktop.js)（網頁端）。
 
 ## 版面
 

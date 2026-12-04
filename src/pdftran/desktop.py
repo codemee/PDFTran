@@ -104,7 +104,8 @@ def _report_failure(exc: BaseException, data: Path) -> int:
     return 1
 
 
-MIN_WINDOW_SIZE = (710, 600)
+MIN_WINDOW_SIZE = (625, 600)
+MAC_TOOLBAR_HEIGHT = 52  # macOS transparent title bar: the height of the unified title bar; keep equal to .mac-unified #topbar
 
 
 class _DesktopApi:
@@ -115,8 +116,11 @@ class _DesktopApi:
     dragging and edge resizing (Windows only; macOS / Linux keep the system title bar).
     """
 
-    def __init__(self, custom_chrome: bool = False):
+    def __init__(self, custom_chrome: bool = False, mac_unified: bool = False):
         self._window = None
+        # mac_unified: macOS keeps the system traffic lights, but the title bar is transparent and the page extends to
+        # the top edge, so the toolbar is the title bar (approach: TubeTran).
+        self._mac_unified = mac_unified
         self._custom = custom_chrome
         self._maximized = False
         self._max_rect = None  # the maximize button inside the client area (physical px), reported by the page
@@ -151,6 +155,56 @@ class _DesktopApi:
 
     def _on_shown(self):
         self._apply_resizable_frame()
+        if self._mac_unified:
+            self._apply_mac_unified_titlebar()
+
+    def _apply_mac_unified_titlebar(self):
+        try:
+            from AppKit import NSWindowStyleMaskFullSizeContentView, NSWindowTitleHidden
+            from PyObjCTools import AppHelper
+        except ImportError as e:
+            self._mac_unified = False
+            print(f"cannot set up the macOS transparent title bar: {e}", file=sys.stderr)
+            return
+
+        def apply():  # NSWindow may only be changed on the main thread; `shown` fires on a background thread
+            try:
+                from AppKit import NSColor, NSNotificationCenter
+
+                win = self._window.native  # pywebview's native object is the NSWindow itself
+                win.setStyleMask_(win.styleMask() | NSWindowStyleMaskFullSizeContentView)
+                win.setTitlebarAppearsTransparent_(True)
+                win.setTitleVisibility_(NSWindowTitleHidden)
+                # pywebview paints the title bar view with windowBackgroundColor (the grey strip): make it clear
+                win.contentView().superview().subviews().lastObject().setBackgroundColor_(NSColor.clearColor())
+                self._install_mac_toolbar(win)
+                nc = NSNotificationCenter.defaultCenter()
+                for name in ("NSWindowDidEnterFullScreenNotification", "NSWindowDidExitFullScreenNotification"):
+                    nc.addObserverForName_object_queue_usingBlock_(name, win, None, lambda _n: self._sync_mac_fullscreen(win))
+            except Exception as e:  # noqa: BLE001 - on failure keep the normal system title bar look
+                print(f"cannot set up the macOS transparent title bar: {e}", file=sys.stderr)
+
+        AppHelper.callAfter(apply)
+
+    def _install_mac_toolbar(self, win):
+        """An empty NSToolbar (unified style): AppKit itself centres the traffic lights in a bar MAC_TOOLBAR_HEIGHT
+        tall. Never move the standardWindowButtons by hand. The real tools are still drawn by the page."""
+        from AppKit import NSToolbar
+
+        toolbar = NSToolbar.alloc().initWithIdentifier_("pdftran-titlebar")
+        toolbar.setShowsBaselineSeparator_(False)
+        win.setToolbar_(toolbar)
+        win.setToolbarStyle_(3)  # NSWindowToolbarStyleUnified (taller bar)
+
+    def _sync_mac_fullscreen(self, win):
+        """Native full screen: hide the empty NSToolbar (macOS would auto-hide it over the page toolbar) and tell the
+        page to drop the room it keeps for the traffic lights."""
+        fs = bool(win.styleMask() & (1 << 14))
+        toolbar = win.toolbar()
+        if toolbar is not None and toolbar.isVisible() == fs:
+            toolbar.setVisible_(not fs)
+        js = f"document.documentElement.classList.toggle('mac-fs', {'true' if fs else 'false'})"
+        threading.Thread(target=lambda: self._window.evaluate_js(js), daemon=True).start()  # not on the UI thread
 
     def _sync_maximized(self):
         if self._custom:
@@ -160,9 +214,23 @@ class _DesktopApi:
 
     def window_state(self):
         self._sync_maximized()
-        return {"custom": self._custom, "maximized": self._maximized}
+        state = {"custom": self._custom, "maximized": self._maximized}
+        if self._mac_unified:
+            state["mac_unified"] = True
+        return state
 
     # ---- the custom window buttons ----
+    def window_zoom(self):
+        """macOS: double-clicking the toolbar (now the title bar) zooms / restores the window like a system title bar."""
+        if not self._mac_unified or self._window is None:
+            return
+        try:
+            from PyObjCTools import AppHelper
+
+            AppHelper.callAfter(lambda: self._window.native.zoom_(None))  # NSWindow: main thread only
+        except Exception as e:  # noqa: BLE001
+            print(f"cannot zoom the window: {e}", file=sys.stderr)
+
     def window_minimize(self):
         if self._custom and self._window is not None:
             self._window.minimize()
@@ -378,9 +446,10 @@ def run_desktop(data: Path | None = None, native_titlebar: bool = False) -> int:
 
     try:
         # No system title bar on Windows: the toolbar doubles as the title bar (docs/en/windows-titlebar.md).
-        # macOS / Linux keep the system title bar (their frameless support is untested), and so does --native-titlebar.
+        # macOS: system traffic lights + transparent title bar, the toolbar sits in it. Linux keeps the system title bar
+        # (frameless is untested), and so does --native-titlebar.
         custom = sys.platform == "win32" and not native_titlebar
-        api = _DesktopApi(custom_chrome=custom)
+        api = _DesktopApi(custom_chrome=custom, mac_unified=sys.platform == "darwin" and not native_titlebar)
         # easy_drag=False: the default "drag from anywhere" would swallow text selection and sliders; only
         # .pywebview-drag-region (empty toolbar space) drags, and DIRECT_TARGET_ONLY keeps buttons inside it clickable.
         webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True

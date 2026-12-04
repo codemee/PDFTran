@@ -1,0 +1,54 @@
+# macOS: the toolbar doubles as the title bar
+
+[繁體中文](../zh-TW/macos-titlebar.md) | **English** | [Back to the README](../../README.en.md)
+
+The macOS desktop app keeps the system traffic lights but makes the title bar transparent, so the page extends to the very top of the window and **the top toolbar is the title bar**. Unlike Windows (see the [Windows notes](windows-titlebar.md)) there are no window buttons to draw and no edge resizing to handle; the system does all of that. What is left is restoring the behaviour the system title bar used to provide now that the page covers it.
+
+The approach follows the sibling project TubeTran. Code: [`desktop.py`](../../src/pdftran/desktop.py) (`_apply_mac_unified_titlebar` and friends), [`static/desktop.js`](../../src/pdftran/static/desktop.js), [`static/style.css`](../../src/pdftran/static/style.css) (`.mac-unified`).
+
+| Platform | Title bar |
+|---|---|
+| macOS (default) | Transparent, the toolbar doubles as it (this page) |
+| macOS (`--native-titlebar`) | System |
+
+## How
+
+The window is **not frameless** (`frameless=False`); it is a normal NSWindow whose look is changed once it is shown (the `shown` event). pywebview's `window.native` is the NSWindow itself.
+
+1. Add `NSWindowStyleMaskFullSizeContentView` to the style mask: the page extends under the title bar.
+2. `setTitlebarAppearsTransparent_(True)` and `setTitleVisibility_(NSWindowTitleHidden)`: a transparent bar with no title text.
+3. In non-frameless mode pywebview paints the title-bar view with `windowBackgroundColor` (the grey strip); set it back to `clearColor` so the page shows through.
+4. Install an **empty NSToolbar** with `setToolbarStyle_(3)` (unified, the taller bar): AppKit itself centres the traffic lights in the bar. **Never move the `standardWindowButton`s by hand**; the bar height is decided by the system too (52 pt measured for unified). The real tools are still drawn by the page.
+
+NSWindow may only be changed on the main thread, but `shown` fires on a background thread, so everything runs inside `AppHelper.callAfter`. If any step fails it prints one line and the normal system title bar stays.
+
+## The page
+
+The backend's `window_state()` also reports `mac_unified: true`; `desktop.js` then:
+
+- adds `mac-unified` to `<html>`;
+- adds `pywebview-drag-region` to the toolbar and its empty space (`.sep`), which drags the window. With `easy_drag=False` and `DRAG_REGION_DIRECT_TARGET_ONLY=True` only a click **directly** on the empty space drags, so buttons and dropdowns are unaffected and text selection is not swallowed;
+- calls `window_zoom` (`NSWindow.zoom_`, on the main thread) on a double-click of the empty space: the page covers the title bar, so the system's "double-click the title bar to zoom" never sees the event and has to be supplied.
+
+CSS (`.mac-unified`):
+
+- `#topbar` is 52 px tall (it must equal the system unified title-bar height, `MAC_TOOLBAR_HEIGHT`) and does not wrap.
+- 96 px of left padding for the traffic lights, which leaves a comfortable gap before the project list.
+- The app icon and name at the top left are hidden (no logo next to the traffic lights).
+
+## Native full screen
+
+Entering full screen makes macOS auto-hide the empty NSToolbar, which ends up covering the page toolbar; and full screen has no traffic lights, so the left padding is not needed either. So `NSWindowDidEnterFullScreenNotification` / `DidExit…` are observed (`_sync_mac_fullscreen`):
+
+- hide the toolbar (`setVisible_(False)`) in full screen, restore it on exit;
+- toggle `mac-fs` on `<html>` with `evaluate_js`; CSS pulls the left padding back to 16 px. `evaluate_js` waits for the page, so it is called from another thread, never the UI thread.
+
+## Minimum window width
+
+625 px (`MIN_WINDOW_SIZE`). Project buttons that do not fit move into the "»" panel, see the README.
+
+## Limitations
+
+- Needs PyObjC (pywebview already depends on it on macOS); without it the system title bar is kept.
+- Closing the window with unsaved edits takes the normal close path (the macOS build does not intercept `closing` the way the Windows build does).
+- Nothing other than macOS is verified; Linux still uses the system title bar.

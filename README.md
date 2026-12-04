@@ -56,6 +56,7 @@ uv run pdftran
 - 介面與網頁版完全相同，資料也存在同一個使用者資料夾。
 - 同時只能開一個視窗；重複開啟會提示「已經在執行中」。
 - Windows 版**沒有系統標題列**：頂端工具列兼任標題列，右上角是最小化／最大化／關閉；空白處可拖曳、雙擊最大化，四邊可縮放，也支援 Windows 11 的貼齊版面（細節見[無標題列說明](https://github.com/codemee/PDFTran/blob/main/docs/zh-TW/windows-titlebar.md)）。想用系統標題列可加 `--native-titlebar`。
+- macOS 版保留紅黃綠按鈕，但標題列是透明的：頂端工具列兼任標題列，空白處可拖曳、雙擊縮放視窗（細節見 [macOS 標題列說明](https://github.com/codemee/PDFTran/blob/main/docs/zh-TW/macos-titlebar.md)）。
 - `pdftran --version` 顯示版本；`pdftran serve` 為瀏覽器模式。
 - 以前放在 `%APPDATA%\PDFTran` 的資料，第一次啟動時會**複製**到新位置（舊的不會刪）。
 - Windows 需要 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)（Windows 11 已內建）。
@@ -89,7 +90,7 @@ uv run pdftran
 
 ![「…」面板](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/more-panel.png)
 
-**視窗較窄時**：專案清單的右緣會對齊原文窗格的右緣；後面的專案按鈕（開啟、匯入、匯出、移除）放不下時，會自動收進清單旁的「»」面板。最小視窗寬度 710 px。
+**視窗較窄時**：專案清單的右緣會對齊原文窗格的右緣；後面的專案按鈕（開啟、匯入、匯出、移除）放不下時，會自動收進清單旁的「»」面板。最小視窗寬度 625 px。
 
 ### 介面語言與配色主題
 

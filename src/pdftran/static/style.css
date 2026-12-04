@@ -254,6 +254,10 @@ dialog h2 small { font-size: 12px; color: var(--mute); font-weight: normal; marg
 .custom-chrome #topbar { height: 54px; padding: 0 0 0 16px; flex-wrap: nowrap; }
 .custom-chrome .brand { align-self: stretch; padding: 0 4px; }      /* the whole logo area drags the window */
 .custom-chrome .brand img { pointer-events: none; }
+/* ── macOS: transparent title bar, the toolbar is the title bar (system traffic lights at the top left) ── */
+.mac-unified #topbar { box-sizing: border-box; height: 52px; padding: 0 16px 0 96px; flex-wrap: nowrap; }
+.mac-unified.mac-fs #topbar { padding-left: 16px; } /* native full screen has no traffic lights */
+.mac-unified .brand { display: none; }
 #win-ctrls { display: flex; align-self: stretch; flex: none; margin-left: 4px; }
 #win-ctrls button { display: grid; place-items: center; width: 46px; height: auto; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--ink); cursor: default; position: relative; }
 #win-ctrls button svg { width: 12px; height: 12px; pointer-events: none; }
@@ -354,7 +358,7 @@ textarea, input[type=text], input[type=password] { color: var(--ink); background
 .ctrl-btn[data-state="zh-TW"] .st[data-s="zh-TW"],
 .ctrl-btn[data-state="en"] .st[data-s="en"] { display: block; }
 
-/* ── narrow windows (the minimum is 710 px wide): nothing may overlap or run off the edge ── */
+/* ── narrow windows (the minimum is 625 px wide): nothing may overlap or run off the edge ── */
 .ib { flex: none; }
 .tr-head { flex-wrap: wrap; row-gap: 4px; }
 .zoomctl { flex: 1 1 0; min-width: 0; max-width: 260px; }

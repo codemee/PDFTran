@@ -12,9 +12,10 @@ The approach follows [FEditor's write-up](https://github.com/codemee/FEditor/blo
 |---|---|---|
 | Windows (default) | Custom (this page) | 8 transparent page handles + the system's native frame |
 | Windows (`--native-titlebar`) | System | System |
-| macOS, Linux | System | System |
+| macOS | Transparent, the toolbar doubles as it (see the [macOS notes](macos-titlebar.md)) | System |
+| Linux | System | System |
 
-Frameless windows on macOS and Linux have not been verified, so they are not enabled. Code: [`desktop.py`](../../src/pdftran/desktop.py) (the bridge), [`winctl.py`](../../src/pdftran/winctl.py) (Win32), [`static/desktop.js`](../../src/pdftran/static/desktop.js) (the page).
+A frameless window on Linux has not been verified, so it is not enabled (macOS is not frameless: it uses a transparent title bar). Code: [`desktop.py`](../../src/pdftran/desktop.py) (the bridge), [`winctl.py`](../../src/pdftran/winctl.py) (Win32), [`static/desktop.js`](../../src/pdftran/static/desktop.js) (the page).
 
 ## Layout
 

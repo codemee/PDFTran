@@ -56,6 +56,7 @@ uv run pdftran
 - Same UI as the web version; data lives in the same per-user folder.
 - Only one window at a time; launching again says it is already running.
 - On Windows the window has **no system title bar**: the top toolbar doubles as the title bar, with minimize / maximize / close at the top right; empty space drags, a double-click maximizes, all edges resize, and Windows 11 Snap Layouts work (details in the [title-bar notes](https://github.com/codemee/PDFTran/blob/main/docs/en/windows-titlebar.md)). Add `--native-titlebar` to get the system title bar.
+- On macOS the traffic lights stay but the title bar is transparent: the top toolbar doubles as the title bar, empty space drags and a double-click zooms the window (details in the [macOS title-bar notes](https://github.com/codemee/PDFTran/blob/main/docs/en/macos-titlebar.md)).
 - `pdftran --version` prints the version; `pdftran serve` is browser mode.
 - Data that earlier builds kept in `%APPDATA%\PDFTran` is **copied** to the new place on first launch (the old copy is not deleted).
 - Windows needs the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (built into Windows 11).
@@ -89,7 +90,7 @@ The font size applies to both the viewer and the graphical editor; headings scal
 
 ![The "…" panel](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/more-panel.en.png)
 
-**In a narrow window**: the project list's right edge lines up with the right edge of the PDF pane; when the project buttons after it (open, import, export, remove) do not fit, they move into a "»" panel next to the list. The minimum window width is 710 px.
+**In a narrow window**: the project list's right edge lines up with the right edge of the PDF pane; when the project buttons after it (open, import, export, remove) do not fit, they move into a "»" panel next to the list. The minimum window width is 625 px.
 
 ### UI language and colour theme
 
