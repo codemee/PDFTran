@@ -26,8 +26,22 @@ function renderMath(html, mode = "html") {
 }
 // imagesdir: where `image::images/x.png[]` points to. The viewer serves a project's pictures from the API; exports
 // pass "" so the references stay relative (`images/x.png`) and the server packs the files itself.
-const adocToHtml = (src, mode, imagesdir = pid ? `/api/projects/${pid}` : "") =>
-  renderMath(asciidoctor.convert(src, { safe: "secure", standalone: false, attributes: { stem: "latexmath", imagesdir } }), mode);
+// Syntax colouring (highlight.js, vendor/hljs, offline) for `[source,lang]` blocks in the preview only; a block
+// without a language, or with one highlight.js does not know, stays plain (no guessing).
+function highlightCode(html) {
+  if (!window.hljs) return html;
+  return html.replace(/<code class="language-([\w+#-]+)" data-lang="[^"]*">([\s\S]*?)<\/code>/g, (m, lang, body) => {
+    if (!window.hljs.getLanguage(lang)) return m;
+    try {
+      const out = window.hljs.highlight(unescapeHtml(body), { language: lang, ignoreIllegals: true }).value;
+      return `<code class="language-${lang} hljs" data-lang="${lang}">${out}</code>`;
+    } catch { return m; }
+  });
+}
+const adocToHtml = (src, mode = "html", imagesdir = pid ? `/api/projects/${pid}` : "") => {
+  const html = asciidoctor.convert(src, { safe: "secure", standalone: false, attributes: { stem: "latexmath", imagesdir } });
+  return renderMath(mode === "html" ? highlightCode(html) : html, mode);
+};
 
 const statusLabel = (s) => (["pending", "running", "done", "stale", "error"].includes(s) ? t("st_" + s) : s);
 

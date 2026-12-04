@@ -323,9 +323,13 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
     seen_on: dict[int, set[int]] = {}
     for i, page in enumerate(doc):
         try:
-            found = page.get_image_info(xrefs=True)
+            # not xrefs=True: PyMuPDF then decodes every image of every page into a pixmap just to hash it (minutes on
+            # a PDF full of big scans). The image's size / stream length identify a repeated logo well enough.
+            found = page.get_image_info()
         except Exception:  # noqa: BLE001 - a broken page must not stop the others
             found = []
+        for im in found:
+            im["xref"] = (im.get("width"), im.get("height"), im.get("size"), im.get("bpc"))
         infos.append(found)
         for im in found:
             seen_on.setdefault(im["xref"], set()).add(i)

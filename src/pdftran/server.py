@@ -107,6 +107,7 @@ def create_app(
     factory = translator_factory or default_factory
     projects: dict[str, Project] = {}
     app = FastAPI(title="PDFTran")
+    app.state.stopping = False  # set by the desktop launcher on exit: ends the open event streams
 
     if token:
         # Desktop mode: other local programs must not be able to drive the API. The window opens
@@ -354,7 +355,7 @@ def create_app(
 
         async def gen():
             last = None
-            while not await request.is_disconnected():
+            while not app.state.stopping and not await request.is_disconnected():
                 if p.version != last:
                     last = p.version
                     yield f"data: {json.dumps(p.summary(), ensure_ascii=False)}\n\n"

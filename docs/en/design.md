@@ -87,7 +87,7 @@ A carried paragraph belongs to its starting page, so page N's block is only comp
 | Local API protection | A random token per launch; the window opens `/?token=…`, the server sets an `HttpOnly; SameSite=Strict` cookie and redirects to `/`; requests without the cookie get 401 (not enabled in web mode) |
 | Single instance | Binds a fixed local port `49213` (override with `PDFTRAN_INSTANCE_PORT`); a bind failure means another instance is running |
 | WebView storage | `storage_path` points to `<data dir>/webview`, never the install dir |
-| Window icon | `webview.start(icon=…)` points at `static/logo/pdftran.ico` (`pdftran-macos.png` on macOS); `SetCurrentProcessExplicitAppUserModelID` makes the taskbar show our icon, not python.exe's |
+| Window icon | `webview.start(icon=…)` points at `static/logo/pdftran.ico` (on macOS the icon is the logo on its own squircle plate, `scripts/make_macos_icon.py`; the packaged `.app` passes no `icon`, so the Dock keeps the bundle's `.icns` at a fixed size whether or not the app is running); `SetCurrentProcessExplicitAppUserModelID` makes the taskbar show our icon, not python.exe's |
 | DPI | Per-monitor DPI awareness (PerMonitorV2) is declared before any window exists, so size/position are right on mixed-scale monitors |
 | No console | A windowed exe has `sys.stdout` = None: with arguments it attaches to the parent terminal, otherwise it writes `<data dir>/pdftran.log`; if the window can't open, a dialog explains why (including how to unblock files) |
 | Dependency | pywebview is optional (`--extra desktop`); the CLI/web versions don't need it |

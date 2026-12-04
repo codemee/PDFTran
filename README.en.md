@@ -163,6 +163,10 @@ LaTeX formulas in the translation are drawn with the bundled [KaTeX](https://kat
 - **Editor**: display formulas are drawn live (click to edit the source); inline formulas inside a paragraph show as `latexmath:[…]` source while editing and become formulas in the viewer once saved.
 - **Export**: ePUB embeds MathML (readers that support it draw formulas); PDF cannot typeset formulas yet, so it shows the LaTeX source (purple monospace).
 
+### Code syntax colouring
+
+While translating, the model labels code blocks with their language (`[source,python]` and the like), and the **preview** colours such blocks accordingly (bundled [highlight.js](https://highlightjs.org/), no network needed; separate colours for the light and dark themes). A block without a language, or with one that is not known, stays plain text instead of being guessed; exported PDF / ePUB are not coloured. Pages translated before this feature have no language label: re-translate the page, or switch the editor to the AsciiDoc source and add a `[source,python]` line above the `----`.
+
 ### Status bar
 
 The **status bar** at the bottom of the window shows the result of operations and the current progress:

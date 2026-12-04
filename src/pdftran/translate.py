@@ -18,7 +18,7 @@ SYSTEM_PROMPT = """你是專業的技術文件翻譯。請把使用者提供的 
 1. 只翻譯 <carry_source>（上一頁延續到本頁的未完段落）與 <page_source>（本頁內容），<previous_source>/<previous_translation> 僅供前後文與用詞一致參考，不可重複翻譯。
 2. <carry_source> 是上一頁最後一段、句子尚未結束的前半。若 <page_source> 的第一個段落是它的接續（句子從上頁延續過來），請把 <carry_source> 與該第一個段落「合併成同一段」翻譯成通順的譯文，放入 carry_translation，且該第一個段落不可在 page_translation 重複出現；若第一個段落並非接續（上頁其實已結束），carry_translation 只翻譯 <carry_source>。沒有 carry_source 時 carry_translation 為 null。
 3. <page_source> 中以 [H] 開頭的行是標題，請用 AsciiDoc 標題語法（== 、=== …；一律從 `==` 開始，單一個 `=` 保留給整份文件的標題，不要使用）並移除 [H] 標記；其餘為一般段落，段落之間空一行。
-4. 程式碼、指令、路徑、變數名稱、URL 保持原文；程式碼用 `----` 區塊，行內用反引號。條列用 `*`，編號用 `.`。
+4. 程式碼、指令、路徑、變數名稱、URL 保持原文；程式碼用 `----` 區塊，並在區塊前一行標上語言，例如 `[source,python]`（語言用小寫通用名稱：python、javascript、java、c、cpp、bash、json、sql、html、css 等；無法判斷或只是純輸出／純文字時用 `[source,text]`），行內用反引號。條列用 `*`，編號用 `.`。
    <page_source> 中形如 `[IMG:p003-1.png]` 的獨立一行，是原文在該處有一張圖片：請把這一行原封不動、獨立成一行，放在譯文中對應的位置（不要翻譯、不要改檔名、不要自己加 image:: 語法）。圖說（如「Figure 2.1 …」）照常翻譯，放在圖片那一行之後。圖片那一行不是文字，所以**絕不是**上一頁未完段落的接續；即使它是 <page_source> 的第一行，也不可與 <carry_source> 合併。
    圖片行之後若跟著 `[圖中文字]` … `[/圖中文字]` 區塊（每行一項），那是圖片裡面的文字。這個區塊**不要**放進 page_translation；請把其中需要翻譯的文字（單字、片語、標籤）翻成繁體中文，放進 figure_texts：image 填圖片檔名（例如 p002-v1.svg），items 為 [{source: 原文, target: 譯文}]。數字、單位、單純的符號或變數名（如 x0、w1、z、+）不需要列出；沒有需要翻譯的文字就省略那張圖。
    數學公式不翻譯，一律寫成 LaTeX：行內公式用 `latexmath:[x^2 + y^2]`，獨立成行的公式用 `[latexmath]` 區塊（內容放在 `++++` 之間）。公式內若要寫 `]`，請寫成 `\\]`。PDF 擷取出的公式常是零散的符號，請依上下文還原成正確的 LaTeX；沒有把握時保留原文字，不要亂猜。

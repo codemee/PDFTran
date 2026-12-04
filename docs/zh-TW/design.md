@@ -87,7 +87,7 @@ AsciiDoc 註解行，任何渲染器都不會顯示：
 | 本機 API 保護 | 每次啟動產生隨機 token；視窗開啟 `/?token=…`，伺服器設定 `HttpOnly; SameSite=Strict` cookie 並導回 `/`；沒有 cookie 的請求一律 401（網頁模式不啟用） |
 | 單一實例 | 綁定固定本機連接埠 `49213`（可用 `PDFTRAN_INSTANCE_PORT` 改）；綁定失敗代表已有實例 |
 | WebView 儲存 | `storage_path` 指到 `<資料夾>/webview`，不寫入安裝目錄 |
-| 視窗圖示 | `webview.start(icon=…)` 指定 `static/logo/pdftran.ico`（macOS 為 `pdftran-macos.png`）；另設 `SetCurrentProcessExplicitAppUserModelID`，工作列才顯示自己的圖示而非 python.exe 的 |
+| 視窗圖示 | `webview.start(icon=…)` 指定 `static/logo/pdftran.ico`（macOS 圖示是自帶圓角方形底板的 logo，由 `scripts/make_macos_icon.py` 產生；打包後的 `.app` 不傳 `icon`，Dock 一律使用 bundle 的 `.icns`，執行與否大小都固定）；另設 `SetCurrentProcessExplicitAppUserModelID`，工作列才顯示自己的圖示而非 python.exe 的 |
 | DPI | 建立視窗前宣告每螢幕 DPI 感知（PerMonitorV2），多螢幕不同縮放時大小與位置才正確 |
 | 無主控台 | 視窗版 exe 的 `sys.stdout` 為 None：有參數時附著到父終端機，否則寫入 `<資料夾>/pdftran.log`；視窗開不起來時以對話框說明（含解除封鎖的做法） |
 | 相依 | pywebview 為選用相依（`--extra desktop`），命令列／網頁版不需要 |

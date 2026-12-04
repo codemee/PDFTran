@@ -26,9 +26,13 @@ APP_ID = "PDFTran.App"  # Windows AppUserModelID: groups the taskbar button and 
 INSTANCE_PORT = int(os.environ.get("PDFTRAN_INSTANCE_PORT", "49213"))
 
 
-def icon_path() -> Path:
-    # macOS gets the rounded plate with padding; the plain tile looks oversized in the Dock
-    return STATIC / "logo" / ("pdftran-macos.png" if sys.platform == "darwin" else "pdftran.ico")
+def icon_path() -> Path | None:
+    # macOS: the icon carries its own squircle (scripts/make_macos_icon.py). In the packaged .app the Dock already uses
+    # the bundle's .icns, the same in every state; setting an icon at run time (pywebview's `icon`) replaces it with a
+    # differently sized one while the app runs, so the bundle is left alone. From source there is no bundle: use the PNG.
+    if sys.platform == "darwin":
+        return None if getattr(sys, "frozen", False) else STATIC / "logo" / "pdftran-macos.png"
+    return STATIC / "logo" / "pdftran.ico"
 
 
 def _acquire_single_instance() -> socket.socket | None:
@@ -357,8 +361,10 @@ def run_desktop(data: Path | None = None, native_titlebar: bool = False) -> int:
 
     token = secrets.token_urlsafe(32)  # per launch; other local programs can't use the API without it
     port = _free_port()
+    app = create_app(data, token=token)
+    # timeout_graceful_shutdown: a safety net; the event streams normally end by themselves (app.state.stopping)
     server = uvicorn.Server(
-        uvicorn.Config(create_app(data, token=token), host="127.0.0.1", port=port, log_level="warning")
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", timeout_graceful_shutdown=2)
     )
     thread = threading.Thread(target=server.run, name="backend", daemon=True)
     thread.start()
@@ -386,12 +392,15 @@ def run_desktop(data: Path | None = None, native_titlebar: bool = False) -> int:
         api._window.events.closing += api._on_closing
         # private_mode=False + storage_path: the web view's cache lives in the data folder, not the install dir.
         # icon: title bar / taskbar icon (without it Windows shows python.exe's icon when run from source).
-        webview.start(private_mode=False, storage_path=str(data / "webview"), icon=str(icon_path()))
+        webview.start(private_mode=False, storage_path=str(data / "webview"), icon=str(icon_path()) if icon_path() else None)
     except Exception as e:  # noqa: BLE001
         if not FROZEN:
             raise  # from source, show the full traceback
         return _report_failure(e, data)
     finally:
+        # The page keeps an event stream (SSE) open and uvicorn waits for open connections before it stops, so the
+        # program used to linger for the whole join timeout after the window was closed: end the streams first.
+        app.state.stopping = True
         server.should_exit = True
         thread.join(timeout=5)
         lock.close()

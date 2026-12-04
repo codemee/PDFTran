@@ -2,11 +2,10 @@
 
 Needs Playwright + system Edge:  uv run --with playwright python scripts/make_icon.py
 
-Outputs (all in src/pdftran/static/logo/):
+Outputs (in src/pdftran/static/logo/):
   pdftran.ico         Windows: window title bar, taskbar, and the PyInstaller .exe icon (16-256 px)
-  pdftran-macos.png   macOS: rounded plate with padding (the plain tile looks oversized in the Dock)
-  pdftran.icns        macOS app bundle icon
 and docs/images/icon-preview.png (a contact sheet to judge small sizes).
+The macOS icons (pdftran-macos.png, pdftran.icns) are made by scripts/make_macos_icon.py instead.
 """
 import base64
 import struct
@@ -44,24 +43,11 @@ def write_ico(path, images):
     path.write_bytes(head + directory + blobs)
 
 
-def write_icns(path, images):
-    """ICNS: 'icns' + total length, then (type, length, PNG) chunks. images: {icns_type: png_bytes}."""
-    body = b"".join(t.encode() + struct.pack(">I", 8 + len(png)) + png for t, png in images.items())
-    path.write_bytes(b"icns" + struct.pack(">I", 8 + len(body)) + body)
-
-
 with sync_playwright() as p:
     b = p.chromium.launch(channel="msedge")
     page = b.new_page()
     pngs = {s: render(page, s) for s in sorted(set(ICO_SIZES + PREVIEW_SIZES))}
     write_ico(LOGO / "pdftran.ico", [(s, pngs[s]) for s in ICO_SIZES])
-
-    mac = {s: render(page, s, scale=0.82) for s in (32, 64, 128, 256, 512, 1024)}
-    (LOGO / "pdftran-macos.png").write_bytes(mac[1024])
-    write_icns(
-        LOGO / "pdftran.icns",
-        {"ic11": mac[32], "ic12": mac[64], "ic07": mac[128], "ic13": mac[256], "ic08": mac[256], "ic14": mac[512], "ic09": mac[512], "ic10": mac[1024]},
-    )
 
     def img(png, px):
         return f'<img width="{px}" height="{px}" src="data:image/png;base64,{base64.b64encode(png).decode()}">'
@@ -75,7 +61,7 @@ with sync_playwright() as p:
         f'<div style="padding:24px;background:#f4f5f7">{img(pngs[512], 320)}</div>'
         '<div style="display:flex;flex-direction:column;gap:10px;padding:24px;background:#fff">'
         f"<div>實際大小：128 / 64 / 48 / 32 / 16 px</div>{row('#ffffff')}{row('#202124')}"
-        f'<div>macOS（圓角留白）</div>{img(mac[256], 128)}</div></div></body>'
+        '</div></div></body>'
     )
     page.set_viewport_size({"width": 880, "height": 460})
     page.set_content(sheet)
