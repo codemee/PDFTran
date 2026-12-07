@@ -43,6 +43,20 @@ CSS（`.mac-unified`）：
 - 全螢幕時 `toolbar.setVisible_(False)`，離開時還原。
 - 用 `evaluate_js` 在 `<html>` 切換 `mac-fs`，CSS 在全螢幕時把左邊留白收回 16 px。`evaluate_js` 會等網頁回應，不能卡在主執行緒，所以放在另一條執行緒呼叫。
 
+## 紅黃綠按鈕的大小
+
+按鈕由系統繪製，但**執行檔若以舊 SDK 建置，macOS 26 就會畫出舊式小按鈕**，改 `toolbarStyle` 沒有用。決定因素是實際啟動的執行檔的 SDK，不是 Python 或 Qt 版本：
+
+- uv 的 Python（python-build-standalone）以舊 SDK 建置（`.venv/bin/python` 實測 14.2），所以 `uv run` 從原始碼執行**一定是小按鈕，這是預期的**。
+- PyInstaller 會把執行檔的 SDK 改成 Python 的。`packaging/PDFTran.spec` 因此在 `EXE` 之後、`COLLECT` 之前，若 bootloader 的 SDK ≥ 26 就還原它並重新簽章；打包後的 `PDFTran` 實測 SDK 26.2，按鈕是大按鈕。用到 PyInstaller 內部的 `PyInstaller.utils.osx`，升級時要重新檢查；專案已排除 tkinter，才可安全套用。
+
+打包後確認：
+
+```sh
+xcrun vtool -show-build packaging/dist/PDFTran.app/Contents/MacOS/PDFTran   # sdk 應 ≥ 26
+codesign --verify --deep --strict packaging/dist/PDFTran.app
+```
+
 ## 最小視窗寬度
 
 最小寬度 625 px（`MIN_WINDOW_SIZE`）。放不下的專案按鈕會收進「»」面板，見 README。

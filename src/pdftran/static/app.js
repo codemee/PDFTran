@@ -838,6 +838,7 @@ $("set-key").addEventListener("input", () => { // a pasted / typed key: look up 
 });
 
 function openSettings() {
+  $("set-version").textContent = settings.version ? "v" + settings.version : "";
   $("set-key").value = "";
   noModelList(settings.model);
   $("key-hint").textContent = t(settings.demo ? "hint_demo"

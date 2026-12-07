@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import archive, credentials, export
+from . import __version__, archive, credentials, export
 from .pipeline import Project, list_projects, slugify
 from .translate import DEFAULT_MODEL, ClaudeTranslator, DemoTranslator, Translator
 
@@ -128,6 +128,7 @@ def create_app(
     def settings_get():
         source = "ui" if settings["api_key"] else ("env" if os.environ.get("ANTHROPIC_API_KEY") else None)
         return {
+            "version": __version__,
             "demo": demo,
             "has_key": source is not None,
             "key_source": source,

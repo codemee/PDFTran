@@ -35,6 +35,15 @@ exe = EXE(
     console=False,  # a window app: no console pops up; command-line use attaches to the parent terminal (cli.py)
     icon=None if sys.platform == "darwin" else "../src/pdftran/static/logo/pdftran.ico",  # Explorer / taskbar icon
 )
+if sys.platform == "darwin":
+    # PyInstaller rewrites the executable's SDK to Python's (uv's Python is old), so macOS 26 draws the old small
+    # traffic lights. If the bootloader's own SDK is >= 26, restore it and re-sign. This uses PyInstaller's internal
+    # osx module: re-check when upgrading PyInstaller (safe here because tkinter is excluded; approach: TubeTran).
+    from PyInstaller.utils import osx as osxutils
+    _bootloader_sdk = osxutils.get_macos_sdk_version(exe._bootloader_file("run", ""))
+    if _bootloader_sdk >= (26, 0, 0):
+        osxutils.set_macos_sdk_version(exe.name, *_bootloader_sdk)
+        osxutils.sign_binary(exe.name, exe.codesign_identity, exe.entitlements_file)
 coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=False, name="PDFTran")
 
 # macOS: wrap the folder build as PDFTran.app (a .dmg can be made from it later)

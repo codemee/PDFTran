@@ -43,6 +43,20 @@ Entering full screen makes macOS auto-hide the empty NSToolbar, which ends up co
 - hide the toolbar (`setVisible_(False)`) in full screen, restore it on exit;
 - toggle `mac-fs` on `<html>` with `evaluate_js`; CSS pulls the left padding back to 16 px. `evaluate_js` waits for the page, so it is called from another thread, never the UI thread.
 
+## Traffic-light size
+
+The system draws the buttons, but **if the executable was built against an old SDK, macOS 26 draws the old small buttons**; changing `toolbarStyle` does not help. What decides it is the SDK of the executable that actually launches, not the Python or Qt version:
+
+- uv's Python (python-build-standalone) is built against an old SDK (`.venv/bin/python` measures 14.2), so `uv run` from source **always shows the small buttons; that is expected**.
+- PyInstaller rewrites the executable's SDK to Python's. So `packaging/PDFTran.spec`, after `EXE` and before `COLLECT`, restores the bootloader's SDK and re-signs when it is >= 26; the packaged `PDFTran` measures SDK 26.2 and shows the large buttons. It uses PyInstaller's internal `PyInstaller.utils.osx`, so re-check it when upgrading PyInstaller; the project excludes tkinter, which is what makes this safe.
+
+Check after packaging:
+
+```sh
+xcrun vtool -show-build packaging/dist/PDFTran.app/Contents/MacOS/PDFTran   # sdk should be >= 26
+codesign --verify --deep --strict packaging/dist/PDFTran.app
+```
+
 ## Minimum window width
 
 625 px (`MIN_WINDOW_SIZE`). Project buttons that do not fit move into the "»" panel, see the README.

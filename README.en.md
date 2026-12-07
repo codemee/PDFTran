@@ -84,7 +84,7 @@ Buttons are icons only: **hover an icon to see its label** (tooltip). Each funct
 | Top right | "…" | Opens a panel with the three items below (each with a text label) |
 | In the "…" panel | Globe / "中" / "EN" | **UI language** (three states, see below) |
 | | Half circle / sun / moon | **Colour theme** (three states, see below) |
-| | Key | API key (the model can also be changed in its dialog); the dot on the "…" button and next to the key: green = set, red = not set |
+| | Key | API key (the model can also be changed in its dialog; the app version is shown next to its title); the dot on the "…" button and next to the key: green = set, red = not set |
 
 The font size applies to both the viewer and the graphical editor; headings scale with it.
 
