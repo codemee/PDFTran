@@ -24,11 +24,15 @@ SYSTEM_PROMPT = """你是專業的技術文件翻譯。請把使用者提供的 
    數學公式不翻譯，一律寫成 LaTeX：行內公式用 `latexmath:[x^2 + y^2]`，獨立成行的公式用 `[latexmath]` 區塊（內容放在 `++++` 之間）。公式內若要寫 `]`，請寫成 `\\]`。PDF 擷取出的公式常是零散的符號，請依上下文還原成正確的 LaTeX；沒有把握時保留原文字，不要亂猜。
 5. 必須採用 <glossary> 中的譯名。專有名詞/關鍵術語若不在術語表中，請在 new_terms 回報（source 原文、target 譯名、note 簡短備註）；一般詞彙不要回報。
 6. 不要輸出頁碼、頁眉頁尾，也不要加入任何說明文字。
-7. 一律透過 submit_translation 工具回傳結果。"""
+7. 頁與頁交界處的段落（以下只在對應的標籤出現時適用）：
+   a. 有 <previous_translation>、沒有 <carry_source>，而它的最後一段其實是 <page_source> 第一個段落的前半（句子跨頁）：請把兩者合併成通順的一段，放在 page_translation 開頭，並把 previous_last_paragraph 設為 ""（空字串，系統會刪掉上一頁的那一段，避免重複）；若只需改寫上一頁最後一段，填入改寫後的完整譯文；不需更動就設為 null。
+   b. 有 <next_source>，而 <page_source> 的最後一段其實是 <next_source> 第一個段落的前半：請把兩者合併成通順的一段，放在 page_translation 結尾，並把 next_first_paragraph 設為 ""（系統會刪掉 <next_translation> 的第一段）；若只需改寫下一頁第一段，填入改寫後的完整譯文；不需更動就設為 null。除此之外不要翻譯 <next_source>，<next_translation> 只供前後文參考。
+   c. <previous_translation> 的最後一段若已包含 <page_source> 開頭段落的譯文（上一頁重翻時已合併），不要重複翻譯那一個段落。
+8. 一律透過 submit_translation 工具回傳結果。"""
 
 # appended to the system prompt only when a picture of the page is attached
 IMAGE_RULE = """
-8. 本次另附本頁的畫面圖片。圖片只用來判斷版面：標題層級、表格結構、多欄閱讀順序、圖說與圖片的對應、程式碼縮排。內容一律以 <page_source> 的文字為準，圖中文字若與它不同，以 <page_source> 為準；不要翻譯只出現在圖片、而不在 <page_source> 的內容。"""
+9. 本次另附本頁的畫面圖片。圖片只用來判斷版面：標題層級、表格結構、多欄閱讀順序、圖說與圖片的對應、程式碼縮排。內容一律以 <page_source> 的文字為準，圖中文字若與它不同，以 <page_source> 為準；不要翻譯只出現在圖片、而不在 <page_source> 的內容。"""
 
 TOOL = {
     "name": "submit_translation",
@@ -38,6 +42,14 @@ TOOL = {
         "properties": {
             "carry_translation": {"type": ["string", "null"], "description": "上一頁延續段落的完整譯文（AsciiDoc）；無則 null"},
             "page_translation": {"type": "string", "description": "本頁內容的 AsciiDoc 譯文"},
+            "previous_last_paragraph": {
+                "type": ["string", "null"],
+                "description": "上一頁譯文最後一段的處理：null＝不動；\"\"＝刪除（已併入本頁第一段）；其他字串＝改成這段譯文",
+            },
+            "next_first_paragraph": {
+                "type": ["string", "null"],
+                "description": "下一頁譯文第一段的處理：null＝不動；\"\"＝刪除（已併入本頁最後一段）；其他字串＝改成這段譯文",
+            },
             "new_terms": {
                 "type": "array",
                 "items": {
@@ -84,6 +96,9 @@ class TranslationRequest:
     previous_translation: str | None = None
     glossary: list[dict] = field(default_factory=list)
     page_image: bytes | None = None  # JPEG of this page; only when the "attach page images" option is on
+    # the next page, sent when this page is translated again (so a paragraph running over the page break can be settled)
+    next_source: str | None = None
+    next_translation: str | None = None  # only if the next page is translated already
 
 
 @dataclass
@@ -91,6 +106,9 @@ class TranslationResult:
     page_translation: str
     carry_translation: str | None = None
     new_terms: list[dict] = field(default_factory=list)
+    # edits to the paragraph on the other side of a page break: None = leave it, "" = remove it, else = replace it
+    previous_last_paragraph: str | None = None
+    next_first_paragraph: str | None = None
     figure_texts: list[dict] = field(default_factory=list)  # [{"image": "p002-v1.svg", "items": [{"source", "target"}]}]
 
 
@@ -110,6 +128,10 @@ def build_user_message(req: TranslationRequest) -> str:
     if req.carry_source:
         parts.append(f"<carry_source>\n{req.carry_source}\n</carry_source>")
     parts.append(f"<page_source page=\"{req.page}\">\n{req.page_source}\n</page_source>")
+    if req.next_source:
+        parts.append(f"<next_source page=\"{req.page + 1}\">\n{req.next_source}\n</next_source>")
+        if req.next_translation:
+            parts.append(f"<next_translation>\n{req.next_translation}\n</next_translation>")
     return "\n\n".join(parts)
 
 
@@ -161,9 +183,16 @@ def parse_tool_input(data) -> TranslationResult:
     if not isinstance(data, dict):
         raise RuntimeError(f"submit_translation 參數格式不正確：{str(data)[:200]}")
     carry = data.get("carry_translation")
+
+    def edit(key: str) -> str | None:  # null / missing = untouched; "" = remove
+        v = data.get(key)
+        return None if v is None else str(v)
+
     return TranslationResult(
         page_translation=str(data.get("page_translation") or ""),
         carry_translation=str(carry) if carry else None,
+        previous_last_paragraph=edit("previous_last_paragraph"),
+        next_first_paragraph=edit("next_first_paragraph"),
         new_terms=_normalize_terms(data.get("new_terms")),
         figure_texts=_normalize_figure_texts(data.get("figure_texts")),
     )

@@ -7,6 +7,7 @@ import io
 import json
 import mimetypes
 import os
+import re
 import threading
 import zipfile
 from pathlib import Path
@@ -277,6 +278,38 @@ def create_app(
         # an SVG opened on its own must not be able to run anything, whatever file it is (imported projects)
         headers = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "X-Content-Type-Options": "nosniff"}
         return FileResponse(path, media_type=kind, headers=headers)
+
+    @app.get("/api/projects/{pid}/images-zip")
+    def project_images_zip(pid: str):
+        """Every picture the translation shows, as a flat zip (no .adoc)."""
+        p = get(pid)
+        with p.lock:
+            adoc = (p.dir / f"{pid}.adoc").read_text(encoding="utf-8")
+        used = sorted(set(re.findall(r"images/([\w.\-]+)\[", adoc)))
+        files = [p.dir / "images" / n for n in used if archive.IMAGE_NAME.fullmatch(n) and (p.dir / "images" / n).is_file()]
+        if not files:
+            raise HTTPException(404, "譯文中沒有圖片")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in files:
+                z.write(f, f.name)
+        return Response(buf.getvalue(), media_type="application/zip")
+
+    @app.post("/api/projects/{pid}/formulas-zip")
+    def project_formulas_zip(pid: str, body: dict):
+        """The page converts each formula to an SVG (MathJax) and sends them; the reply is a flat zip of those files."""
+        get(pid)
+        files = body.get("files")
+        if not isinstance(files, list) or not files:
+            raise HTTPException(400, "沒有公式可匯出")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for f in files:
+                name, svg = (f.get("name"), f.get("svg")) if isinstance(f, dict) else (None, None)
+                if not isinstance(name, str) or not isinstance(svg, str) or not re.fullmatch(r"p\d{3,}-eq\d{1,5}\.svg", name):
+                    raise HTTPException(400, "公式檔格式不正確")
+                z.writestr(name, svg)
+        return Response(buf.getvalue(), media_type="application/zip")
 
     @app.get("/api/projects/{pid}/adoc-bundle")
     def project_adoc_bundle(pid: str):

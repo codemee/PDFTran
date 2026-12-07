@@ -84,6 +84,23 @@ select:hover { background: var(--soft-hover); }
 #img-stage { flex: 1; min-height: 0; overflow: auto; background: #fff; text-align: center; cursor: grab; }
 #img-stage img { display: block; margin: 0 auto; max-width: none; background: #fff; }
 .view .imageblock { margin: 10px 0; text-align: center; }
+/* the download button sits in a strip to the right of the figure, never on top of it */
+.tr-body .imageblock { position: relative; padding: 0 38px; }
+.fig-save { position: absolute; top: 0; right: 2px; width: 30px; height: 30px; padding: 0; display: grid; place-items: center;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); opacity: 0; transition: opacity .12s; cursor: pointer; }
+.fig-save .ic { width: 16px; height: 16px; }
+.imageblock:hover .fig-save, .fig-save:focus-visible { opacity: .92; }
+.fig-save:hover { border-color: var(--accent); }
+/* formulas: the button sits beside a display formula, above the corner of an inline one; shown on hover */
+.mathwrap { position: relative; }
+.mathwrap.display { display: block; padding: 0 38px; }
+.math-save { position: absolute; width: 24px; height: 24px; padding: 0; display: grid; place-items: center; border-radius: 6px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--ink); opacity: 0; transition: opacity .12s; cursor: pointer; z-index: 1; }
+.math-save .ic { width: 14px; height: 14px; }
+.mathwrap.display > .math-save { top: 0; right: 2px; }
+.mathwrap:not(.display) > .math-save { top: -20px; right: -10px; }
+.mathwrap:hover > .math-save, .math-save:focus-visible { opacity: .92; }
+.math-save:hover { border-color: var(--accent); }
 .ib.danger:hover:not(:disabled) { background: var(--err-soft); color: var(--err); }
 .ib.warn { color: var(--warn-ink); } /* no fill, like the other buttons: the colour and the count badge carry the message */
 .ib.warn:hover:not(:disabled) { background: var(--warn-soft); color: var(--warn-ink); }
@@ -192,8 +209,8 @@ dialog h2 small { font-size: 12px; color: var(--mute); font-weight: normal; marg
 .dlg-actions { display: flex; gap: 8px; margin-top: 12px; }
 #export-dialog { width: min(600px, 92vw); }
 #export-dialog .dlg-actions { margin-top: 6px; }
-.export-choices { display: flex; gap: 10px; margin: 4px 0 8px; }
-.export-choices button { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px 14px; min-width: 0; text-align: left; border-radius: 12px; background: var(--soft); border: 1px solid transparent; }
+.export-choices { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 8px; }
+.export-choices button { flex: 1 1 calc(33% - 10px); display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px 14px; min-width: 0; text-align: left; border-radius: 12px; background: var(--soft); border: 1px solid transparent; }
 .export-choices button:hover:not(:disabled) { border-color: var(--accent); background: var(--panel); }
 .export-choices strong { font-size: 18px; }
 .export-choices span { font-size: 12px; color: var(--mute); }

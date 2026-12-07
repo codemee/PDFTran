@@ -40,6 +40,7 @@ Each page's request (`build_user_message` / `user_content` in `translate.py`):
 | `<page_source>` | The page's extracted text (headers/footers removed; headings prefixed `[H]`) |
 | `<carry_source>` | The unfinished paragraph carried from the previous page |
 | `<previous_source>` / `<previous_translation>` | The previous page's source and translation |
+| `<next_source>` / `<next_translation>` | **Only when a page that already has a translation is translated again**, and only if the next page does not start with a carry-over: the next page's source and (if translated) its translation. The model may answer with `previous_last_paragraph` / `next_first_paragraph` (`null` = leave, `""` = remove, text = replace) so a paragraph running over the page break is settled on both sides instead of appearing twice. Running text only: figures, code blocks and headings are never edited. A next page that was settled this way is not marked stale |
 | `<glossary>` | The terms relevant to this page |
 | **Page picture** (optional, off by default) | `render_page_image`: a JPEG with a 1400 px long edge (about 2,000 input tokens), the first content block of the message; the system prompt then gets one more rule (`IMAGE_RULE`): the picture is only for judging layout, the content follows `<page_source>`, and words found only in the picture are not translated |
 
@@ -144,7 +145,8 @@ On reload, a leftover `running` is reset to `pending`.
 
 | Event | Result |
 |---|---|
-| Single-page re-translation finishes | The next page (its previous context changed) becomes `stale` |
+| Single-page re-translation finishes | The next page becomes `stale` only if this page's **last paragraph** changed (the end of the context it was translated with) and the model did not already settle the next page's first paragraph |
+| A page's translation reports new glossary terms | Other `done` pages whose source contains a new term become `stale` (they were translated without it) |
 | Glossary saved | `done` pages whose source contains an added / re-translated / removed term become `stale` |
 | Translation error | That page is `error` and the batch stops; start again to resume from it |
 
@@ -216,6 +218,7 @@ An old project (a page has no `images` field, or `images_version` in `state.json
 - Asciidoctor.js only wraps formulas: `latexmath:[…]` and `stem:[…]` (converted with `stem=latexmath`) become `\(…\)`, a `[latexmath]` block becomes `\[…\]`.
 - `renderMath(html, mode)` post-processes the converted HTML as a string: it skips `<pre>` and `<code>`, un-escapes HTML entities in the rest of the `\(…\)` / `\[…\]` spans and hands them to KaTeX (`vendor/katex/`, with woff2 fonts, works offline; `throwOnError:false`, so a bad formula shows in red).
 - Because it works on strings, the viewer, the graphical editor's block preview (`toHtml`) and the export share it. `mode`: `html` (preview), `mathml` (ePUB, `output:"mathml"`; `export.py` adds `properties="mathml"` to chapter files containing `<math`), `text` (PDF: PyMuPDF's `Story` has no MathML, so the TeX source goes into `<code class="math">`).
+- **Formulas as SVG**: in the preview `renderMath` wraps each formula in `<span class="mathwrap" data-tex="…">` with a download button. KaTeX cannot make an SVG (HTML + fonts), so MathJax's `tex-svg.js` (`vendor/mathjax/`, 2 MB, Apache-2.0, loaded on first use, `fontCache: "none"` so each SVG is self-contained; `currentColor` → black, `ex` sizes → px, the TeX source goes in `<desc>`) converts the TeX. "Formulas" in the export window converts every formula of the saved `.adoc` in the page (named `pNNN-eqK.svg`, page and order of appearance) and posts them to `POST /api/projects/{id}/formulas-zip`, which only validates the names and zips them. Preview and SVG may differ slightly in glyph shapes.
 - Paragraphs in the graphical editor are `contenteditable`, so inline formulas stay source text (not rendered): `htmlToInline` could not rebuild KaTeX's DOM. Display formulas are raw blocks and go through `toHtml`, so they render.
 - The system prompt asks the model to write formulas in this syntax; formulas extracted from PDFs are often loose symbols, so it keeps the original text when unsure.
 

@@ -124,6 +124,18 @@ def test_server_serves_pictures_and_bundles_them(pdf_with_images, tmp_path):
     assert c.get(f"/api/projects/{pid}/images/..%2Fstate.json").status_code == 404
     bundle = zipfile.ZipFile(io.BytesIO(c.get(f"/api/projects/{pid}/adoc-bundle").content))
     assert set(bundle.namelist()) == {f"{pid}.adoc", "images/p001-1.png"}
+    flat = zipfile.ZipFile(io.BytesIO(c.get(f"/api/projects/{pid}/images-zip").content))
+    assert flat.namelist() == ["p001-1.png"] and flat.read("p001-1.png")[:4] == b"\x89PNG"  # only the pictures, no folder
+
+
+def test_formulas_zip_is_flat_and_checks_the_names(pdf_with_images, tmp_path):
+    c, pid = _client(tmp_path, pdf_with_images)
+    svg = '<svg xmlns="http://www.w3.org/2000/svg"/>'
+    r = c.post(f"/api/projects/{pid}/formulas-zip", json={"files": [{"name": "p001-eq1.svg", "svg": svg}, {"name": "p012-eq2.svg", "svg": svg}]})
+    z = zipfile.ZipFile(io.BytesIO(r.content))
+    assert z.namelist() == ["p001-eq1.svg", "p012-eq2.svg"] and z.read("p001-eq1.svg").decode() == svg
+    for bad in ([], [{"name": "../x.svg", "svg": svg}], [{"name": "p001-eq1.svg"}], "nope"):
+        assert c.post(f"/api/projects/{pid}/formulas-zip", json={"files": bad}).status_code == 400
 
 
 def test_export_embeds_the_pictures(pdf_with_images, tmp_path):

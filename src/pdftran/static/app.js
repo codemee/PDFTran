@@ -17,8 +17,13 @@ function renderMath(html, mode = "html") {
     const tex = unescapeHtml(src).trim();
     if (mode === "text") return display ? `<p><code class="math">${escapeHtml(tex)}</code></p>` : `<code class="math">${escapeHtml(tex)}</code>`;
     if (!window.katex) return whole;
-    try { return window.katex.renderToString(tex, { displayMode: display, throwOnError: false, output: mode === "mathml" ? "mathml" : "html" }); }
-    catch { return whole; }
+    try {
+      const out = window.katex.renderToString(tex, { displayMode: display, throwOnError: false, output: mode === "mathml" ? "mathml" : "html" });
+      if (mode !== "html") return out;
+      // the preview keeps the TeX source and a download button (SVG, see "formulas" below) with each formula
+      return `<span class="mathwrap${display ? " display" : ""}" data-tex="${escapeHtml(tex).replace(/"/g, "&quot;")}">${out}` +
+        `<button type="button" class="math-save" title="${t("math_save")}" aria-label="${t("math_save")}"><svg class="ic"><use href="#i-download"/></svg></button></span>`;
+    } catch { return whole; }
   };
   return html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>)/).map((part, i) => (i % 2 ? part : part
     .replace(/\\\[([\s\S]*?)\\\]/g, (m, s) => one(s, true, m))
@@ -621,6 +626,7 @@ async function saveBlob(blob, filename) {
   return filename;
 }
 const exportDlg = $("export-dialog");
+let mathAvailable = false; // the translation has formulas (decided when the export window opens)
 const translatedCount = () => (info ? info.pages.filter((p) => ["done", "stale"].includes(p.status)).length : 0);
 $("btn-export").onclick = () => {
   const n = translatedCount(), total = info.pages.length;
@@ -630,6 +636,13 @@ $("btn-export").onclick = () => {
   if (window.pdftranHasUnsaved && window.pdftranHasUnsaved()) notes.push(t("export_unsaved"));
   $("export-note").textContent = notes.join(" ");
   $("export-pdf").disabled = $("export-epub").disabled = $("export-adoc").disabled = false;
+  $("export-images").disabled = !(info.images > 0);
+  mathAvailable = false;
+  $("export-math").disabled = true; // enabled once the translation is known to have formulas
+  api(`/api/projects/${pid}/adoc`).then((r) => r.text()).then((x) => {
+    mathAvailable = /latexmath|stem:\[|\[stem\]/.test(x);
+    $("export-math").disabled = !mathAvailable;
+  }).catch(() => {});
   exportDlg.showModal();
 };
 $("export-cancel").onclick = () => exportDlg.close();
@@ -662,6 +675,129 @@ async function doExport(fmt) {
 $("export-pdf").onclick = () => doExport("pdf");
 $("export-epub").onclick = () => doExport("epub");
 $("export-adoc").onclick = () => doExport("adoc");
+$("export-images").onclick = async () => {
+  const buttons = [$("export-pdf"), $("export-epub"), $("export-adoc"), $("export-images"), $("export-math")];
+  buttons.forEach((b) => (b.disabled = true));
+  $("export-note").textContent = "";
+  try {
+    const blob = await (await api(`/api/projects/${pid}/images-zip`)).blob();
+    const title = (info.source_name || pid).replace(/\.pdf$/i, "").replace(/[\\/:*?"<>|]/g, "_");
+    const saved = await saveBlob(blob, `${title}-images.zip`);
+    if (saved) { exportDlg.close(); say(t("exported", { label: t("img_zip_label"), path: saved }), "ok"); }
+    else $("export-note").textContent = "";
+  } catch (err) {
+    $("export-note").textContent = t("export_fail", { err: err.message });
+  } finally { buttons.forEach((b) => (b.disabled = false)); $("export-images").disabled = !(info.images > 0); $("export-math").disabled = !mathAvailable; }
+};
+
+// ---- a single figure: a button on each figure of the translation, and one in the zoom window
+async function saveFigure(src) {
+  try {
+    const name = decodeURIComponent(new URL(src, location.href).pathname.split("/").pop());
+    const saved = await saveBlob(await (await api(src)).blob(), name);
+    if (saved) say(t("exported", { label: t("img_label"), path: saved }), "ok");
+  } catch (err) { say(t("export_fail", { err: err.message })); }
+}
+function decorateFigures(root) {
+  root.querySelectorAll(".tr-body .imageblock").forEach((c) => {
+    if (c.querySelector(".fig-save") || !c.querySelector("img")) return;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "fig-save"; b.title = t("fig_save"); b.setAttribute("aria-label", t("fig_save"));
+    b.innerHTML = '<svg class="ic"><use href="#i-download"/></svg>';
+    c.appendChild(b);
+  });
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest(".fig-save");
+  if (!b) return;
+  e.stopPropagation();
+  saveFigure(b.parentElement.querySelector("img").getAttribute("src"));
+});
+new MutationObserver(() => decorateFigures(document)).observe($("rows"), { childList: true, subtree: true });
+$("img-save").onclick = () => saveFigure(ibig.getAttribute("src"));
+
+// ---- formulas as SVG. KaTeX draws the preview (HTML + fonts, which cannot be saved as a picture); the SVG comes from
+// MathJax (vendor/mathjax, offline, loaded the first time it is needed), which turns the glyphs into paths so the file
+// needs no fonts and opens in any editor.
+let mathjaxReady = null;
+function loadMathJax() {
+  if (!mathjaxReady) mathjaxReady = new Promise((resolve, reject) => {
+    window.MathJax = { startup: { typeset: false }, svg: { fontCache: "none" } };
+    const s = document.createElement("script");
+    s.src = "vendor/mathjax/tex-svg.js";
+    s.onload = () => window.MathJax.startup.promise.then(() => resolve(window.MathJax), reject);
+    s.onerror = () => { mathjaxReady = null; reject(new Error(t("math_load_fail"))); };
+    document.head.appendChild(s);
+  });
+  return mathjaxReady;
+}
+async function texToSvg(tex, display) {
+  const MJ = await loadMathJax();
+  const svg = MJ.tex2svg(tex, { display }).querySelector("svg");
+  svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  for (const k of ["width", "height"]) { // "3.2ex" -> px (editors rarely understand ex)
+    const m = /^([\d.]+)ex$/.exec(svg.getAttribute(k) || "");
+    if (m) svg.setAttribute(k, (parseFloat(m[1]) * 8).toFixed(2));
+  }
+  for (const k of ["style", "role", "focusable", "aria-hidden"]) svg.removeAttribute(k);
+  const desc = document.createElementNS("http://www.w3.org/2000/svg", "desc");
+  desc.textContent = tex; // the TeX source travels with the picture
+  svg.insertBefore(desc, svg.firstChild);
+  const text = new XMLSerializer().serializeToString(svg).replace(/currentColor/g, "#000000");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n${text}\n`;
+}
+const formulaName = (page, i) => `p${String(page).padStart(3, "0")}-eq${i}.svg`;
+/** [{tex, display}] of an HTML string, in document order (same scan as renderMath: not inside <pre> / <code>). */
+function formulasOf(html) {
+  const out = [];
+  html.split(/(<pre[\s\S]*?<\/pre>|<code[\s\S]*?<\/code>)/).forEach((part, i) => {
+    if (i % 2) return;
+    for (const m of part.matchAll(/\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)/g)) out.push({ tex: unescapeHtml(m[1] ?? m[2]).trim(), display: m[1] !== undefined });
+  });
+  return out;
+}
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest && e.target.closest(".math-save");
+  if (!b) return;
+  e.stopPropagation();
+  const w = b.closest(".mathwrap"), sec = w.closest("[data-page]");
+  const name = sec ? formulaName(sec.dataset.page, [...sec.querySelectorAll(".view .mathwrap")].indexOf(w) + 1) : "equation.svg";
+  try {
+    const saved = await saveBlob(new Blob([await texToSvg(w.dataset.tex, w.classList.contains("display"))], { type: "image/svg+xml" }), name);
+    if (saved) say(t("exported", { label: t("math_label"), path: saved }), "ok");
+  } catch (err) { say(t("export_fail", { err: err.message })); }
+});
+async function pageFormulas() { // every formula of the saved translation, named by page and order
+  const text = await (await api(`/api/projects/${pid}/adoc`)).text();
+  const parts = text.split(/^\/\/ @page (\d+)\s*$/m);
+  const list = [];
+  for (let i = 1; i < parts.length; i += 2) {
+    const html = asciidoctor.convert(parts[i + 1], { safe: "secure", standalone: false, attributes: { stem: "latexmath" } });
+    formulasOf(html).forEach((f, k) => list.push({ ...f, name: formulaName(parts[i], k + 1) }));
+  }
+  return list;
+}
+$("export-math").onclick = async () => {
+  const buttons = [$("export-pdf"), $("export-epub"), $("export-adoc"), $("export-images"), $("export-math")];
+  buttons.forEach((b) => (b.disabled = true));
+  try {
+    const list = await pageFormulas();
+    if (!list.length) { $("export-note").textContent = t("no_formulas"); return; }
+    const files = [];
+    for (const [i, f] of list.entries()) {
+      $("export-note").textContent = t("math_working", { i: i + 1, n: list.length });
+      files.push({ name: f.name, svg: await texToSvg(f.tex, f.display) });
+      if (i % 20 === 19) await new Promise((r) => setTimeout(r)); // let the dialog repaint
+    }
+    const r = await api(`/api/projects/${pid}/formulas-zip`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ files }) });
+    const title = (info.source_name || pid).replace(/\.pdf$/i, "").replace(/[\\/:*?"<>|]/g, "_");
+    const saved = await saveBlob(await r.blob(), `${title}-formulas.zip`);
+    if (saved) { exportDlg.close(); say(t("exported", { label: t("math_zip_label"), path: saved }), "ok"); }
+    else $("export-note").textContent = "";
+  } catch (err) {
+    $("export-note").textContent = t("export_fail", { err: err.message });
+  } finally { buttons.forEach((b) => (b.disabled = false)); $("export-images").disabled = !(info.images > 0); $("export-math").disabled = !mathAvailable; }
+};
 
 // ---------------------------------------------------------------- glossary dialog
 const dlg = $("gloss-dialog");

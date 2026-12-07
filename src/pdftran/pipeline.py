@@ -174,6 +174,48 @@ def page_source_text(page: dict) -> str:
     return "\n\n".join(_paragraph_source(p) for p in page["own"])
 
 
+def split_blocks(text: str) -> list[str]:
+    """The blocks of an AsciiDoc text (separated by blank lines; a fenced block such as code stays in one piece)."""
+    blocks: list[list[str]] = [[]]
+    fence = None
+    for line in text.strip().split("\n"):
+        s = line.strip()
+        if fence:
+            if s == fence:
+                fence = None
+        elif len(s) >= 4 and s == s[0] * len(s) and s[0] * 4 in adoc._FENCES:
+            fence = s
+        elif not s:
+            if blocks[-1]:
+                blocks.append([])
+            continue
+        blocks[-1].append(line)
+    return ["\n".join(b) for b in blocks if b]
+
+
+def _last_block(text: str) -> str:
+    blocks = split_blocks(text or "")
+    return blocks[-1].strip() if blocks else ""
+
+
+# blocks that are not running text: a boundary edit never touches them
+_NOT_PROSE = ("image::", LEGEND_TITLE, "[", "=", "----", "....", "++++", "|===", "//")
+
+
+def edit_edge_paragraph(text: str, last: bool, replacement: str) -> tuple[str, bool]:
+    """Replace ("" = remove) the last (or first) paragraph of a page translation. Returns (text, whether it changed)."""
+    blocks = split_blocks(text)
+    i = -1 if last else 0
+    if not blocks or blocks[i].lstrip().startswith(_NOT_PROSE):
+        return text, False
+    new = adoc.fix_title_levels(replacement.strip())
+    if new:
+        blocks[i] = new
+    else:
+        del blocks[i]
+    return "\n\n".join(blocks), True
+
+
 class Project:
     """One PDF + its translation state, stored in `<root>/<id>/`."""
 
@@ -350,10 +392,18 @@ class Project:
         }
 
     # ---- translation -------------------------------------------------
-    def translate_page(self, n: int, translator: Translator, page_images: bool = False) -> None:
+    def translate_page(self, n: int, translator: Translator, page_images: bool = False) -> bool:
+        """Translate page n. Returns True when the next page is still consistent with the new translation: its first
+        paragraph was settled by the model, or the last paragraph of this page (what it saw as context) did not change."""
         pages = self.pages
         page = pages[n - 1]
         prev = pages[n - 2] if n >= 2 else None
+        nxt = pages[n] if n < len(pages) else None
+        retranslating = bool(page.get("translation"))
+        # a paragraph may run over the page break: when a page is translated again the next page goes along, so the
+        # model can settle it (a next page that starts with a carry-over has its break handled by the carry already)
+        show_next = retranslating and nxt is not None and nxt["carry_in"] is None and bool(nxt["own"])
+        next_done = show_next and nxt["status"] in ("done", "stale") and bool(nxt["translation"])
         with self.lock:
             page["status"] = "running"
             page["error"] = None
@@ -368,17 +418,31 @@ class Project:
             previous_translation=prev["translation"] if prev else None,
             glossary=glossary.relevant_terms(gl, src, page["carry_in"]),
             page_image=self._page_image(n) if page_images else None,
+            next_source=page_source_text(nxt) if show_next else None,
+            next_translation=nxt["translation"] if next_done else None,
         )
+        old_tail = _last_block(page["translation"])
         res = translator(req)
+        adjusted = False
         with self.lock:
+            if res.previous_last_paragraph is not None and prev and not page["carry_in"] and prev["translation"]:
+                prev["translation"], _ = edit_edge_paragraph(prev["translation"], True, res.previous_last_paragraph)
+            if res.next_first_paragraph is not None and next_done:
+                nxt["translation"], adjusted = edit_edge_paragraph(nxt["translation"], False, res.next_first_paragraph)
             anchors = {o["image"]: o.get("caption", "") for o in page["own"] if o.get("image")}
             legends = {ft["image"]: ft["items"] for ft in getattr(res, "figure_texts", [])}
             page["translation"] = adoc.fix_title_levels(place_images(res.page_translation, page.get("images", []), anchors, legends))
             page["carry_translation"] = adoc.fix_title_levels(res.carry_translation) if page["carry_in"] and res.carry_translation else None
             page["edited"] = page["carry_edited"] = False  # machine output replaces manual edits
             page["status"] = "done"
-            glossary.merge_terms(self.state["glossary"], res.new_terms, n)
+            added = glossary.merge_terms(self.state["glossary"], res.new_terms, n)
+            if added:  # pages translated without these terms may have used other names for them
+                for q in glossary.affected_pages(self.pages, {glossary._key(t["source"]) for t in added}):
+                    if q != n and self.pages[q - 1]["status"] == "done":
+                        self.pages[q - 1]["status"] = "stale"
             self.save()
+        # the next page was translated with this page's last paragraph as context: only a change there matters
+        return adjusted or _last_block(page["translation"]) == old_tail
 
     def _page_image(self, n: int) -> bytes | None:
         """The page as a JPEG for the model; if it cannot be rendered the page is still translated from its text."""
@@ -405,9 +469,9 @@ class Project:
                 if self.stop_flag:
                     break
                 try:
-                    self.translate_page(n, translator, page_images)
-                    if isinstance(which, list) and n < len(self.pages) and n + 1 not in which:
-                        nxt = self.pages[n]  # its context (previous translation) changed
+                    consistent = self.translate_page(n, translator, page_images)
+                    if isinstance(which, list) and n < len(self.pages) and n + 1 not in which and not consistent:
+                        nxt = self.pages[n]  # the end of its context (previous translation) changed
                         if nxt["status"] == "done":
                             nxt["status"] = "stale"
                             self.save()

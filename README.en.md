@@ -80,7 +80,7 @@ Buttons are icons only: **hover an icon to see its label** (tooltip). Each funct
 | | Book | Glossary |
 | | ◀ ▶ and "page N / M" | Paging (at the right of that column); **type a page number** into the middle box and press Enter to jump there (out-of-range numbers stop at the first / last page; Esc cancels) |
 | The *translation* row | A−　14　A+ | **Font size of the translation** (11–28 px); click the number to reset to the default 14; the setting is remembered |
-| | Down arrow | Export to PDF / ePUB / AsciiDoc (only once everything is translated) |
+| | Down arrow | Export to PDF / ePUB / AsciiDoc / images (only once everything is translated) |
 | Top right | "…" | Opens a panel with the three items below (each with a text label) |
 | In the "…" panel | Globe / "中" / "EN" | **UI language** (three states, see below) |
 | | Half circle / sun / moon | **Colour theme** (three states, see below) |
@@ -125,6 +125,7 @@ When a PDF is opened, the **pictures** on its pages are saved as files; while tr
 | Text in a picture | Short labels inside a picture (axis ticks, legends) are not translated as separate text; the picture is shown as it is. The caption ("Figure 1.7 …") is ordinary text and is translated |
 | Where they live | The project's `images/` folder (raster `p002-1.png` = page 2, first picture; vector `p002-v1.svg`); the translation refers to them as `image::images/p002-v1.svg[圖片]` |
 | Export | **PDF and ePUB** include them (ePUB keeps the SVG as vector; the PDF draws the SVG as a picture at 3× its size); **AsciiDoc** becomes a `.zip` (the `.adoc` plus `images/`) when there are pictures, otherwise they would be lost; **Export project** packs them too |
+| Downloading figures | **One**: hover a figure in the translation and press the download button in its top-right corner (the zoom window's toolbar has one too); it is saved under its original name (e.g. `p002-v1.svg`). **All**: "Images" in the export window packs every figure of the translation into one `.zip` |
 | Editing | In the graphical editor a picture block shows as the picture (click to edit its source); deleting that line removes the picture |
 
 - **The table of a figure's text**:
@@ -145,7 +146,7 @@ When a PDF is opened, the **pictures** on its pages are saved as files; while tr
 
 ![Formula preview](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/math.png)
 
-LaTeX formulas in the translation are drawn with the bundled [KaTeX](https://katex.org/) (no network needed). While translating, the model writes formulas in the AsciiDoc syntax below, and you can type them yourself when editing:
+LaTeX formulas in the translation are drawn with the bundled [KaTeX](https://katex.org/) (no network needed). **Formulas can be saved as SVG**: hover a formula and press its download button (beside a display formula, above the top-right corner of an inline one), or press "Formulas" in the export window to pack every formula, one SVG each, into a `.zip` (`p012-eq3.svg` = formula 3 of page 12; the SVGs are made by the bundled [MathJax](https://www.mathjax.org/), with the glyphs turned into paths so no fonts are needed). While translating, the model writes formulas in the AsciiDoc syntax below, and you can type them yourself when editing:
 
 | Kind | Syntax | Example |
 |---|---|---|

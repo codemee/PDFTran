@@ -290,7 +290,8 @@ class _DesktopApi:
 
         name = Path(str(filename)).name or "export"
         ext = Path(name).suffix.lower()
-        kinds = {".pdf": "PDF (*.pdf)", ".epub": "ePUB (*.epub)", ".adoc": "AsciiDoc (*.adoc)", ".zip": "Zip 壓縮檔 (*.zip)"}
+        kinds = {".pdf": "PDF (*.pdf)", ".epub": "ePUB (*.epub)", ".adoc": "AsciiDoc (*.adoc)", ".zip": "Zip 壓縮檔 (*.zip)",
+                 ".png": "PNG (*.png)", ".jpg": "JPEG (*.jpg)", ".svg": "SVG (*.svg)"}
         save_type = webview.FileDialog.SAVE if hasattr(webview, "FileDialog") else webview.SAVE_DIALOG
         chosen = self._window.create_file_dialog(
             save_type, directory=str(Path.home() / "Documents"), save_filename=name, file_types=(kinds.get(ext, "所有檔案 (*.*)"),)

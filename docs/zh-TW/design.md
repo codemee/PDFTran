@@ -40,6 +40,7 @@ PDF ──extract──▶ 每頁段落 ──plan_pages──▶ 每頁 { own, 
 | `<page_source>` | 本頁抽出的文字（已去頁眉頁尾；標題前標 `[H]`） |
 | `<carry_source>` | 上一頁帶來的未完段落 |
 | `<previous_source>` / `<previous_translation>` | 前一頁原文與譯文 |
+| `<next_source>` / `<next_translation>` | **只在重新翻譯「已有譯文的頁面」時附上**，且下一頁開頭不是承接段落才附：下一頁原文與（若已翻譯）譯文。模型可回傳 `previous_last_paragraph` / `next_first_paragraph`（`null`＝不動、`""`＝刪除、文字＝取代），讓跨頁的段落在兩側一併處理，不會重複出現。只會動一般段落，圖片、程式碼區塊、標題不會被改；已這樣處理過的下一頁不會被標成需重翻 |
 | `<glossary>` | 本頁相關的術語 |
 | **頁面圖片**（選用，預設關閉） | `render_page_image`：長邊 1400 px 的 JPEG（約 2,000 輸入 token），放在訊息的第一個內容區塊；系統提示詞此時多一條規則（`IMAGE_RULE`）：圖片只用來判斷版面，內容以 `<page_source>` 為準，不翻譯只在圖片裡的字 |
 
@@ -144,7 +145,8 @@ AsciiDoc 註解行，任何渲染器都不會顯示：
 
 | 事件 | 結果 |
 |---|---|
-| 單頁重譯完成 | 下一頁（前文改變）標為 `stale` |
+| 單頁重譯完成 | 只有本頁**最後一段**譯文有變動（下一頁翻譯時看到的前文結尾），且模型沒有已同步處理下一頁第一段時，下一頁才標為 `stale` |
+| 翻譯時模型回報新術語 | 原文含該新術語的其他 `done` 頁標為 `stale`（它們翻譯時還沒有這個術語） |
 | 術語表儲存 | 原文含「新增／譯名變更／刪除」術語的 `done` 頁標為 `stale` |
 | 翻譯失敗 | 該頁 `error`，整批停止；再按開始會從該頁續跑 |
 
@@ -216,6 +218,7 @@ AsciiDoc 註解行，任何渲染器都不會顯示：
 - Asciidoctor.js 只負責把公式包起來：`latexmath:[…]`、`stem:[…]`（轉換時設 `stem=latexmath`）變成 `\(…\)`，`[latexmath]` 區塊變成 `\[…\]`。
 - `renderMath(html, mode)` 以字串處理轉換後的 HTML：跳過 `<pre>` 與 `<code>`，其餘的 `\(…\)`／`\[…\]` 先還原 HTML 跳脫字元，再交給 KaTeX（`vendor/katex/`，含 woff2 字型，離線可用；`throwOnError:false`，錯誤的公式以紅字顯示）。
 - 因為是字串處理，檢視、圖形編輯器的區塊預覽（`toHtml`）與匯出共用同一段；`mode`：`html`（預覽）、`mathml`（ePUB，`output:"mathml"`；`export.py` 會在含 `<math` 的章節檔加 `properties="mathml"`）、`text`（PDF：PyMuPDF `Story` 不支援 MathML，改放 `<code class="math">` 的 TeX 原始碼）。
+- **公式存成 SVG**：預覽時 `renderMath` 把每條公式包在 `<span class="mathwrap" data-tex="…">` 並附下載按鈕。KaTeX 無法輸出 SVG（只有 HTML＋字型），所以改用 MathJax 的 `tex-svg.js`（`vendor/mathjax/`，約 2 MB、Apache-2.0，第一次用到才載入，`fontCache: "none"` 讓每個 SVG 自成一體；`currentColor` 換成黑色、`ex` 尺寸換成 px、TeX 原始碼放在 `<desc>`）轉換。匯出視窗的「公式」會在頁面端把儲存的 `.adoc` 裡每條公式轉成 SVG（命名 `pNNN-eqK.svg`＝頁碼與出現順序），再 POST 到 `POST /api/projects/{id}/formulas-zip`，伺服器只驗證檔名並打包。預覽與 SVG 的字形細節可能略有不同。
 - 圖形編輯器的段落是 `contenteditable`，行內公式維持原始碼文字（不渲染），避免 `htmlToInline` 無法還原 KaTeX 的 DOM；獨立公式屬於 raw 區塊，走 `toHtml` 所以會渲染。
 - 系統提示詞要求模型把公式寫成上述語法；PDF 抽出的公式常是零散符號，沒把握時保留原文字。
 

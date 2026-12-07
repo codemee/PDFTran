@@ -1,7 +1,7 @@
 from pdftran import adoc, glossary
 from pdftran.extract import Paragraph
 from pdftran.pipeline import Project, plan_pages, page_source_text
-from pdftran.translate import TranslationResult
+from pdftran.translate import TranslationResult, build_user_message
 
 
 def paras(*texts):
@@ -76,11 +76,98 @@ def test_glossary_edit_marks_only_affected_pages_stale(sample_pdf, tmp_path):
     assert proj.state["glossary"][0]["target"] == "K8s 叢集"
 
 
-def test_single_page_retranslate_marks_next_stale(sample_pdf, tmp_path):
+def test_single_page_retranslate_marks_next_stale_only_when_the_last_paragraph_changed(sample_pdf, tmp_path):
+    class Other(Fake):
+        def __init__(self, text):
+            super().__init__()
+            self.text = text
+
+        def __call__(self, req):
+            res = super().__call__(req)
+            res.page_translation = self.text
+            return res
+
     proj = Project.create(tmp_path / "o", "s", sample_pdf.read_bytes(), "s")
     proj.run(Fake())
-    proj.run(Fake(), [1])
+    proj.run(Fake(), [1])  # same last paragraph: the next page's context is as before
+    assert [p["status"] for p in proj.pages] == ["done", "done", "done"]
+    proj.run(Other("譯1\n\n全新的結尾"), [1])
     assert [p["status"] for p in proj.pages] == ["done", "stale", "done"]
+
+
+def test_new_terms_mark_the_pages_translated_without_them_stale(sample_pdf, tmp_path):
+    proj = Project.create(tmp_path / "o", "s", sample_pdf.read_bytes(), "s")
+    proj.run(Fake())  # page 2 reports "Kubernetes"; only its own source contains it
+    assert [p["status"] for p in proj.pages] == ["done", "done", "done"]
+
+    class Reports(Fake):
+        def __call__(self, req):
+            res = super().__call__(req)
+            res.new_terms = [{"source": "page boundary", "target": "分頁邊界"}]  # in page 2's source, reported on page 3
+            return res
+
+    proj.run(Reports(), [3])
+    assert [p["status"] for p in proj.pages] == ["done", "stale", "done"]
+
+
+def test_retranslating_a_page_sends_the_next_page_too(sample_pdf, tmp_path):
+    proj = Project.create(tmp_path / "o", "s", sample_pdf.read_bytes(), "s")
+    first = Fake()
+    proj.run(first)
+    assert all(r.next_source is None for r in first.reqs)  # a first translation does not pay for the next page
+
+    again = Fake()
+    proj.run(again, [1, 2])
+    assert again.reqs[0].next_source is None  # page 2 starts with page 1's unfinished paragraph: the carry settles that break
+    req = again.reqs[1]
+    assert req.next_source == page_source_text(proj.pages[2]) and req.next_translation == proj.pages[2]["translation"]
+    assert "<next_source" in build_user_message(req) and "<next_translation>" in build_user_message(req)
+
+
+def test_boundary_paragraphs_are_settled_on_both_sides(sample_pdf, tmp_path):
+    proj = Project.create(tmp_path / "o", "s", sample_pdf.read_bytes(), "s")
+    proj.run(Fake())
+    p1, p2, p3 = proj.pages
+    assert p2["carry_in"] and not p3["carry_in"]
+    p3["translation"] = "下頁第一段\n\n下頁第二段"
+    p3["status"] = "done"
+    p2["status"] = "done"
+    p2["translation"] = "第二頁開頭\n\n第二頁最後半句"
+
+    class Merge(Fake):
+        def __call__(self, req):
+            res = super().__call__(req)
+            res.next_first_paragraph = ""
+            return res
+
+    proj.run(Merge(), [2])
+    assert proj.pages[2]["translation"] == "下頁第二段"  # merged into page 2's last paragraph, removed from page 3
+    assert proj.pages[2]["status"] == "done"  # nothing left to translate again
+
+
+def test_previous_last_paragraph_is_removed_when_the_page_takes_it_over(sample_pdf, tmp_path):
+    proj = Project.create(tmp_path / "o", "s", sample_pdf.read_bytes(), "s")
+    proj.run(Fake())
+    assert not proj.pages[2]["carry_in"]
+    proj.pages[1]["translation"] = "第二頁開頭\n\n----\ncode\n\nmore\n----\n\n第二頁最後半句"
+
+    class Take(Fake):
+        def __call__(self, req):
+            res = super().__call__(req)
+            res.previous_last_paragraph = ""
+            return res
+
+    proj.translate_page(3, Take())
+    assert proj.pages[1]["translation"] == "第二頁開頭\n\n----\ncode\n\nmore\n----"  # a fenced block stays whole
+
+
+def test_edge_edit_leaves_non_prose_blocks_alone():
+    from pdftran.pipeline import edit_edge_paragraph
+
+    text = "文字\n\nimage::images/a.png[圖片]"
+    assert edit_edge_paragraph(text, True, "") == (text, False)
+    assert edit_edge_paragraph("A\n\nB", True, "新的 B") == ("A\n\n新的 B", True)
+    assert edit_edge_paragraph("A\n\nB", False, "") == ("B", True)
 
 
 def test_glossary_merge_unit():
