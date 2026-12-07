@@ -57,6 +57,10 @@ xcrun vtool -show-build packaging/dist/PDFTran.app/Contents/MacOS/PDFTran   # sd
 codesign --verify --deep --strict packaging/dist/PDFTran.app
 ```
 
+## The version in "About" and the menu language
+
+Both come from `info_plist` in `packaging/PDFTran.spec`: `CFBundleShortVersionString` / `CFBundleVersion` are read from `pyproject.toml` (left out, PyInstaller writes its default `0.0.0`); `CFBundleLocalizations = ["en", "zh-Hant"]` makes the system menus follow the system language (undeclared, they stay English). The in-app UI language is handled separately by `i18n.js`.
+
 ## Minimum window width
 
 625 px (`MIN_WINDOW_SIZE`). Project buttons that do not fit move into the "»" panel, see the README.

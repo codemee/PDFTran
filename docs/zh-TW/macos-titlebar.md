@@ -57,6 +57,10 @@ xcrun vtool -show-build packaging/dist/PDFTran.app/Contents/MacOS/PDFTran   # sd
 codesign --verify --deep --strict packaging/dist/PDFTran.app
 ```
 
+## 「關於」的版本與選單語言
+
+兩者都由 `packaging/PDFTran.spec` 的 `info_plist` 決定：`CFBundleShortVersionString` / `CFBundleVersion` 從 `pyproject.toml` 讀取（不寫會變成 PyInstaller 預設的 `0.0.0`）；`CFBundleLocalizations = ["en", "zh-Hant"]` 讓系統選單跟著系統語言（沒宣告就一律英文）。App 內的介面語言是另外由 `i18n.js` 處理。
+
 ## 最小視窗寬度
 
 最小寬度 625 px（`MIN_WINDOW_SIZE`）。放不下的專案按鈕會收進「»」面板，見 README。

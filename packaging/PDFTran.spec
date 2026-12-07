@@ -4,9 +4,15 @@
 #   uv run pyinstaller packaging/PDFTran.spec --noconfirm --clean --distpath packaging/dist --workpath packaging/build
 #
 # One executable: run it directly = desktop window; `PDFTran.exe serve` = browser mode; `--selftest` = check the build.
+import os
+import os
 import sys
+import tomllib
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
+
+with open(os.path.join(SPECPATH, "..", "pyproject.toml"), "rb") as _f:  # single source of the version (shown in the macOS "About" panel)
+    VERSION = tomllib.load(_f)["project"]["version"]
 
 datas = [("../src/pdftran/static", "pdftran/static")]  # front-end files (server.STATIC = package dir / static)
 datas += copy_metadata("pdftran")  # so importlib.metadata finds the version in the frozen app
@@ -56,6 +62,10 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "PDFTran",
             "CFBundleDisplayName": "PDFTran",
+            "CFBundleShortVersionString": VERSION,  # otherwise PyInstaller writes 0.0.0 into the About panel
+            "CFBundleVersion": VERSION,
+            "CFBundleDevelopmentRegion": "en",
+            "CFBundleLocalizations": ["en", "zh-Hant"],  # without it the system menus (About, Hide, Quit...) stay English
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "12.0",
             "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},  # the backend listens on 127.0.0.1 only
