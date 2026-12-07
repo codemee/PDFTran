@@ -59,7 +59,8 @@ codesign --verify --deep --strict packaging/dist/PDFTran.app
 
 ## 「關於」的版本與選單語言
 
-兩者都由 `packaging/PDFTran.spec` 的 `info_plist` 決定：`CFBundleShortVersionString` / `CFBundleVersion` 從 `pyproject.toml` 讀取（不寫會變成 PyInstaller 預設的 `0.0.0`）；`CFBundleLocalizations = ["en", "zh-Hant"]` 讓系統選單跟著系統語言（沒宣告就一律英文）。App 內的介面語言是另外由 `i18n.js` 處理。
+- **版本**：`packaging/PDFTran.spec` 的 `info_plist` 從 `pyproject.toml` 讀取 `CFBundleShortVersionString` / `CFBundleVersion`；不寫的話 PyInstaller 會填預設的 `0.0.0`，「關於」就顯示 `0.0.0`。
+- **選單語言**：選單列的「About / Hide / Quit / Edit / View…」是 **pywebview 自己建的**，文字來自 `create_window(localization=...)`，**不會**因為 `CFBundleLocalizations` 而被系統翻譯（0.5.2 就是這樣誤判，選單仍是 About）。`desktop.py` 的 `_menu_localization` 依儲存的介面語言（`settings.json` 的 `lang`；自動時看系統語言）決定要不要套用 `MAC_MENU_ZH`。啟動時讀一次，所以在 App 內改語言要重新啟動後選單才會跟著變。`CFBundleLocalizations` 仍宣告 `en`、`zh-Hant`，給系統提供的字串使用。
 
 ## 最小視窗寬度
 

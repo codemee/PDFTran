@@ -7,6 +7,7 @@ Needs the optional `desktop` extra when run from source:  uv sync --extra deskto
 from __future__ import annotations
 
 import ctypes
+import json
 import math
 import os
 import secrets
@@ -105,6 +106,33 @@ def _report_failure(exc: BaseException, data: Path) -> int:
 
 
 MIN_WINDOW_SIZE = (625, 600)
+MAC_MENU_ZH = {  # pywebview builds the macOS app menu itself from these strings (CFBundleLocalizations does not translate it)
+    "global.ok": "好", "global.cancel": "取消", "global.quit": "結束", "global.saveFile": "儲存檔案",
+    "global.quitConfirmation": "確定要結束嗎？",
+    "cocoa.menu.about": "關於", "cocoa.menu.services": "服務", "cocoa.menu.view": "顯示方式", "cocoa.menu.edit": "編輯",
+    "cocoa.menu.hide": "隱藏", "cocoa.menu.hideOthers": "隱藏其他", "cocoa.menu.showAll": "全部顯示",
+    "cocoa.menu.quit": "結束", "cocoa.menu.fullscreen": "進入全螢幕",
+    "cocoa.menu.cut": "剪下", "cocoa.menu.copy": "拷貝", "cocoa.menu.paste": "貼上", "cocoa.menu.selectAll": "全選",
+}
+
+
+def _menu_localization(data: Path) -> dict[str, str]:
+    """Menu strings for the saved UI language; "auto" follows the system language. Read once at launch, so a language
+    change made in the app shows in the menu after the next start."""
+    lang = "auto"
+    try:
+        lang = json.loads((data / "settings.json").read_text(encoding="utf-8")).get("lang", "auto")
+    except (OSError, ValueError, AttributeError):
+        pass
+    if lang == "auto":
+        try:
+            from AppKit import NSLocale  # macOS only (PyObjC)
+            lang = "zh-TW" if str((NSLocale.preferredLanguages() or ["en"])[0]).startswith("zh") else "en"
+        except ImportError:
+            lang = "en"
+    return MAC_MENU_ZH if lang == "zh-TW" else {}
+
+
 MAC_TOOLBAR_HEIGHT = 52  # macOS transparent title bar: the height of the unified title bar; keep equal to .mac-unified #topbar
 
 
@@ -455,7 +483,7 @@ def run_desktop(data: Path | None = None, native_titlebar: bool = False) -> int:
         webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True
         api._window = webview.create_window(
             TITLE, f"http://127.0.0.1:{port}/?token={token}", width=1360, height=860, min_size=MIN_WINDOW_SIZE,
-            js_api=api, frameless=custom, easy_drag=False,
+            js_api=api, frameless=custom, easy_drag=False, localization=_menu_localization(data),
         )
         api._window.events.shown += api._on_shown
         api._window.events.closing += api._on_closing

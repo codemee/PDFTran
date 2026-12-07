@@ -59,7 +59,8 @@ codesign --verify --deep --strict packaging/dist/PDFTran.app
 
 ## The version in "About" and the menu language
 
-Both come from `info_plist` in `packaging/PDFTran.spec`: `CFBundleShortVersionString` / `CFBundleVersion` are read from `pyproject.toml` (left out, PyInstaller writes its default `0.0.0`); `CFBundleLocalizations = ["en", "zh-Hant"]` makes the system menus follow the system language (undeclared, they stay English). The in-app UI language is handled separately by `i18n.js`.
+- **Version**: `info_plist` in `packaging/PDFTran.spec` reads `CFBundleShortVersionString` / `CFBundleVersion` from `pyproject.toml`; left out, PyInstaller writes its default `0.0.0` and "About" shows `0.0.0`.
+- **Menu language**: the menu bar items (About / Hide / Quit / Edit / View...) are **built by pywebview itself** from `create_window(localization=...)`; `CFBundleLocalizations` does **not** make the system translate them (0.5.2 assumed it would, and the menu stayed English). `_menu_localization` in `desktop.py` applies `MAC_MENU_ZH` according to the saved UI language (`lang` in `settings.json`; the system language when it is "auto"). It is read once at launch, so a language change made in the app shows in the menu after the next start. `CFBundleLocalizations` still declares `en` and `zh-Hant` for system-supplied strings.
 
 ## Minimum window width
 

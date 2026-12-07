@@ -1,6 +1,6 @@
 [project]
 name = "pdftran"
-version = "0.5.2"
+version = "0.5.3"
 description = "PDF to Traditional Chinese AsciiDoc translator with side-by-side viewer"
 readme = "README.md"
 license = "GPL-3.0-or-later"

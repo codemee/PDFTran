@@ -65,7 +65,7 @@ if sys.platform == "darwin":
             "CFBundleShortVersionString": VERSION,  # otherwise PyInstaller writes 0.0.0 into the About panel
             "CFBundleVersion": VERSION,
             "CFBundleDevelopmentRegion": "en",
-            "CFBundleLocalizations": ["en", "zh-Hant"],  # without it the system menus (About, Hide, Quit...) stay English
+            "CFBundleLocalizations": ["en", "zh-Hant"],  # system-supplied strings (standard dialogs, Services items); the app menu itself is built by pywebview, see desktop.py
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "12.0",
             "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},  # the backend listens on 127.0.0.1 only
