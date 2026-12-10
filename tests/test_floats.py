@@ -105,3 +105,19 @@ def test_translating_everything_again_replans_an_old_project(tmp_path):
     assert proj.state["plan_version"] == 2 and proj.pages[1]["carry_in"] == tail and proj.pages[1]["carry_origin"] == 1
     assert seen[-1] == tail and proj.pages[1]["carry_translation"] == "承接的譯文"
     assert "// @span 1-2" in (proj.dir / "bio.adoc").read_text(encoding="utf-8")
+
+
+def test_brackets_inside_inline_formulas_are_escaped():
+    fix = adoc.fix_math_brackets
+    assert fix(r"則 latexmath:[\mathbf{R}^{[0,1]}] 是") == r"則 latexmath:[\mathbf{R}^{[0,1\]}] 是"     # the case that showed up red
+    assert fix(r"latexmath:[A[i]]") == r"latexmath:[A[i\]]"
+    assert fix(r"latexmath:[\left[ x \right]]") == r"latexmath:[\left[ x \right\]]"
+    assert fix(r"latexmath:[\left(0, 1\right]]") == r"latexmath:[\left(0, 1\right\]]"
+    for fine in (r"latexmath:[[0, 1\]]", r"latexmath:[x^2 + y^2]", r"stem:[\mathbf{R}^{[0,1\]}]", "沒有公式 [a] 與 [b]", r"latexmath:[(0, 1)] 與 latexmath:[a]"):
+        assert fix(fine) == fine                                                                       # nothing to do: unchanged
+    assert fix(fix(r"latexmath:[\mathbf{R}^{[0,1]}]")) == r"latexmath:[\mathbf{R}^{[0,1\]}]"          # idempotent
+    assert fix(r"a latexmath:[x[1]] b latexmath:[\mathbf{R}^{[0,1]}] c") == r"a latexmath:[x[1\]] b latexmath:[\mathbf{R}^{[0,1\]}] c"
+    assert fix("latexmath:[\\mathbf{R}^{[0,1") == "latexmath:[\\mathbf{R}^{[0,1"                       # no end: left alone
+    code = "----\nlatexmath:[\\mathbf{R}^{[0,1]}]\n----"
+    assert fix(code) == code                                                                           # code blocks stay untouched
+

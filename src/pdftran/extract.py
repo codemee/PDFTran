@@ -100,8 +100,10 @@ def _raw_page(page: pymupdf.Page) -> list[dict]:
 
 
 IMAGE_MARK = "[IMG:{}]"  # how a picture appears in the page source sent to the model (see pipeline.place_images)
-MIN_IMAGE_SIDE = 40.0  # pt: smaller pictures are bullets, icons, rules
-MIN_IMAGE_AREA = 4000.0  # pt²
+MIN_IMAGE_SIDE = 10.0  # pt: smaller pictures are dots, bullets, rules (symbols and small icons are kept)
+MIN_IMAGE_AREA = 150.0  # pt²
+INLINE_IMAGE_HEIGHT = 1.6  # a small picture no taller than this many body lines, inside a block of text, is part of that line
+REPEAT_GRID = 10.0  # pt: a picture counts as "in the same place" on another page when it is within this grid cell
 BACKGROUND_SHARE = 0.8  # a picture covering this much of the page is a background / scan, not a figure
 MAX_IMAGE_EDGE = 1800  # px, long edge of the saved picture
 INLINE_PNG_LIMIT = 600_000  # bytes: a bigger PNG is saved as a JPEG instead
@@ -260,6 +262,43 @@ def _vector_figures(page, blocks, caps, taken, body) -> list[tuple[pymupdf.Rect,
     return found
 
 
+DIAGRAM_MIN_SHARE = 0.25  # an uncaptioned diagram fills at least this share of the page
+DIAGRAM_MIN_LABELS = 8  # … holds at least this many short texts (node names, dates) …
+DIAGRAM_MIN_SLANTS = 10  # … and at least this many slanted lines / curves: tables and boxes are all horizontal and vertical
+
+
+def _uncaptioned_diagram(page, blocks, taken, body) -> pymupdf.Rect | None:
+    """A page-sized diagram without a "Figure N" caption (a family tree, a timeline): one big drawing that holds many
+    short labels and no running text, and that is not a table (a table's rules are all horizontal / vertical)."""
+    prect = page.rect
+    try:
+        clusters = [pymupdf.Rect(c.x0 - .5, c.y0 - .5, c.x1 + .5, c.y1 + .5) for c in page.cluster_drawings(final_filter=False)]
+    except Exception:  # noqa: BLE001
+        return None
+    page_area = prect.width * prect.height
+    big = [c for c in clusters if DIAGRAM_MIN_SHARE * page_area <= c.width * c.height < BACKGROUND_SHARE * page_area]
+    if len(big) != 1:
+        return None
+    region = pymupdf.Rect(big[0])
+    near = region + (-6, -6, 6, 6)
+    labels = [b for b in blocks if _is_figure_text(b, body) and not (_rect(b) & near).is_empty]
+    if len(labels) < DIAGRAM_MIN_LABELS or _has_prose(region, blocks, None, body):
+        return None
+    if sum(len(b["text"]) > LABEL_MAX_CHARS for b in labels) >= 2:
+        return None  # several long passages, even if set small: a page of a document (a reproduced patent), not a diagram
+    for b in labels:  # a label sticking out past the drawing's edge belongs to the figure
+        region |= _rect(b)
+    if _in_band({"y0": region.y0, "y1": region.y1}, prect.height) or any(not (region & t).is_empty for t in taken):
+        return None
+    slants = 0
+    for d in page.get_drawings():
+        if (pymupdf.Rect(d["rect"]) + (-1, -1, 1, 1)).intersects(region):  # (a hairline's rectangle is empty)
+            for it in d["items"]:
+                if it[0] == "c" or (it[0] == "l" and abs(it[1].x - it[2].x) > 1 and abs(it[1].y - it[2].y) > 1):
+                    slants += 1
+    return region if slants >= DIAGRAM_MIN_SLANTS else None
+
+
 def figure_labels(blocks: list[dict], r: pymupdf.Rect, skip: dict | None = None) -> list[str]:
     """The text inside a figure that is worth translating (words, not numbers or lone symbols), in reading order."""
     t = LABEL_TOLERANCE
@@ -311,16 +350,151 @@ def _save_pixmap(pix: pymupdf.Pixmap, images_dir: Path, stem: str) -> str:
     return name
 
 
-def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict]], body: float) -> list[list[Picture]]:
+def save_region(doc: pymupdf.Document, page: pymupdf.Page, clip: pymupdf.Rect, images_dir: Path, stem: str) -> str | None:
+    """Save the part `clip` of a page as a picture: an SVG when it can be one, else a PNG (a figure the SVG route cannot do:
+    too big, odd content). Returns the file name, None if even that fails."""
+    name = _save_svg(doc, page, clip, images_dir, stem)
+    if name is not None:
+        return name
+    try:
+        zoom = max(1.5, min(3.0, MAX_IMAGE_EDGE / max(clip.width, clip.height)))
+        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False)
+        return _save_pixmap(pix, images_dir, stem)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+DRAWING_MIN_SIDE = 10.0  # pt: a vector drawing is at least this wide and tall …
+DRAWING_MIN_AREA = 150.0  # pt²
+DRAWING_MAX_SHARE = 0.6  # … and fills at most this share of the page (more is a background or a frame)
+STROKE_GAP = 18.0  # pt: curved / slanted strokes this close belong to the same drawing
+PLAIN_LINE_WIDTH = 2.0  # pt: a straight line this thin next to a drawing is part of it (wires, arrows, leader lines)
+MIN_STROKES = 6  # curves and slanted lines a drawing is made of (a rule, an arc or a radical sign has fewer)
+
+
+def _stroke_count(items: list) -> int:
+    """How many of a drawing's segments are curves or slanted lines: boxes, rules and table lines have none."""
+    n = 0
+    for it in items:
+        if it[0] in ("c", "qu"):
+            n += 1
+        elif it[0] == "l" and abs(it[1].x - it[2].x) > 1 and abs(it[1].y - it[2].y) > 1:
+            n += 1
+    return n
+
+
+def _outlined(d: dict) -> bool:
+    """A box drawn as an outline: a visible stroke and no (or a white) fill. Fills (shaded bars, backgrounds) are not."""
+    pale = lambda c: c is None or all(v >= 0.95 for v in c)  # noqa: E731
+    return not pale(d.get("color")) and pale(d.get("fill"))
+
+
+def _vector_drawings(page, blocks, avoid: list[pymupdf.Rect], body: float) -> list[pymupdf.Rect]:
+    """Vector pictures, whatever their size and with or without a caption: icons and symbols, sketches, diagrams.
+
+    What makes a drawing a picture is how it is drawn: curves and slanted lines (a table, a shaded box or a rule is made of
+    rectangles and horizontal / vertical lines only). Nearby strokes form one drawing; the short texts lying on it are its
+    labels (they go into the picture). Not a picture: a group with fewer than `MIN_STROKES` strokes, one with running text on it
+    (a rounded text box), one in the header / footer band, one that overlaps a picture found already (`avoid`)."""
+    prect = page.rect
+    try:
+        drawings = page.get_drawings()
+    except Exception:  # noqa: BLE001
+        return []
+    page_area = prect.width * prect.height
+    seeds: list[list] = []  # [rect, strokes]: drawings made of curves / slanted lines
+    plain: list[pymupdf.Rect] = []  # thin lines and outlined boxes: they join a picture they touch
+    for d in drawings:
+        r = pymupdf.Rect(d["rect"])
+        if r.width * r.height >= DRAWING_MAX_SHARE * page_area:
+            continue
+        r = pymupdf.Rect(r.x0 - .5, r.y0 - .5, r.x1 + .5, r.y1 + .5)
+        n = _stroke_count(d["items"])
+        if n:
+            seeds.append([r, n])
+        elif min(r.width, r.height) <= PLAIN_LINE_WIDTH + 1 or (_outlined(d) and not _has_prose(r, blocks, None, body)):
+            plain.append(r)  # a thin line (wire, arrow shaft, rule) or an outlined box with at most a short label (a flow chart node)
+
+    def join(groups: list[list]) -> list[list]:
+        merged: list[list] = []
+        for rect, n in groups:
+            new = [pymupdf.Rect(rect), n]
+            for g in [g for g in merged if _distance(g[0], new[0]) <= STROKE_GAP]:
+                new[0] |= g[0]
+                new[1] += g[1]
+                merged.remove(g)
+            merged.append(new)
+        return merged
+
+    groups = join(seeds)
+    for _ in range(10):  # plain lines next to a drawing belong to it; that can bring two drawings together
+        taken_now = [r for r in plain if any(_distance(g[0], r) <= STROKE_GAP for g in groups)]
+        if not taken_now:
+            break
+        plain = [r for r in plain if r not in taken_now]
+        groups = join(groups + [[r, 0] for r in taken_now])
+    regions = [[pymupdf.Rect(g[0]), g[1]] for g in groups]
+    for _ in range(6):
+        for reg in regions:  # the short texts on the drawing are part of it (and may reach past its edge)
+            near = reg[0] + (-LABEL_TOLERANCE, -LABEL_TOLERANCE, LABEL_TOLERANCE, LABEL_TOLERANCE)
+            for b in blocks:
+                if len(b["text"]) <= LABEL_MAX_CHARS and not (body and b["size"] >= body * HEADING_RATIO) and not (_rect(b) & near).is_empty:
+                    reg[0] |= _rect(b)
+        fused: list[list] = []
+        for rect, n in regions:  # with their labels, pieces of one figure touch or overlap: they are one figure
+            for f in [f for f in fused if _distance(f[0], rect) <= LABEL_TOLERANCE]:
+                rect = rect | f[0]
+                n += f[1]
+                fused.remove(f)
+            fused.append([rect, n])
+        settled = len(fused) == len(regions)
+        regions = fused
+        if settled:
+            break
+    out: list[pymupdf.Rect] = []
+    for region, n in regions:
+        if n < MIN_STROKES:
+            continue
+        area = region.width * region.height
+        if min(region.width, region.height) < DRAWING_MIN_SIDE or not DRAWING_MIN_AREA <= area <= DRAWING_MAX_SHARE * page_area:
+            continue
+        if _in_band({"y0": region.y0, "y1": region.y1}, prect.height) or _has_prose(region, blocks, None, body):
+            continue
+        if sum(len(b["text"]) > LABEL_MAX_CHARS and (_rect(b) & region) == _rect(b) for b in blocks) >= 2:
+            continue  # several long passages lie wholly in it, even in small print: a page of a document (a reproduced patent), not a drawing
+        if any((region & a).get_area() > 0.3 * min(region.get_area(), a.get_area()) for a in avoid + out):
+            continue
+        out.append(region)
+    return sorted(out, key=lambda r: (r.y0, r.x0))
+
+def _inline_in_text(r: pymupdf.Rect, blocks: list[dict], body: float) -> bool:
+    """A small picture lying inside a block of text, no taller than a line or two (an inline symbol): it is part of that sentence."""
+    if r.height > max(body * INLINE_IMAGE_HEIGHT, 14.0):
+        return False
+    c = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+    return any(b["x0"] <= c[0] <= b["x1"] and b["y0"] <= c[1] <= b["y1"] and len(b["text"]) > 3 for b in blocks)
+
+
+def _place_key(im: dict) -> tuple:
+    """What makes two pictures "the same one in the same place": the image's identity and its position on a coarse grid."""
+    x0, y0, *_ = im["bbox"]
+    return (im["xref"], round(x0 / REPEAT_GRID), round(y0 / REPEAT_GRID))
+
+
+def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict]], body: float, stats: dict | None = None) -> list[list[Picture]]:
     """Save the pictures of every page; per page a list of (y0, y1, x0, x1, file name, caption number), top to bottom.
 
-    Raster pictures (`p002-1.png`) and vector figures (`p003-v1.png`). A vector figure is only recognised through its
-    caption (see `_vector_figures`): drawings in real documents are mostly table rules and shaded text boxes, whose
-    text is extracted as text already, so grabbing every drawing would duplicate it.
+    Raster pictures (`p002-1.png`) and vector figures (`p003-v1.png`). A vector figure is found through its caption
+    (see `_vector_figures`), as a page-sized diagram, or as any drawing made of curves and slanted lines (see `_vector_drawings`): drawings in
+    real documents are mostly table rules and shaded text boxes, whose text is extracted as text already, so grabbing every
+    drawing would duplicate it.
+
+    `stats` counts what was left out on purpose: "small" (dots and rules), "inline" (symbols inside a line of text),
+    "repeated" (the same picture in the same place on at least half of the pages: a logo, an ornament).
     """
     n_pages = len(doc)
     infos: list[list[dict]] = []
-    seen_on: dict[int, set[int]] = {}
+    seen_on: dict[tuple, set[int]] = {}
     for i, page in enumerate(doc):
         try:
             # not xrefs=True: PyMuPDF then decodes every image of every page into a pixmap just to hash it (minutes on
@@ -332,8 +506,10 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
             im["xref"] = (im.get("width"), im.get("height"), im.get("size"), im.get("bpc"))
         infos.append(found)
         for im in found:
-            seen_on.setdefault(im["xref"], set()).add(i)
-    repeated = {x for x, pages in seen_on.items() if n_pages >= 3 and len(pages) >= max(3, n_pages // 2)}  # logos, ornaments
+            seen_on.setdefault(_place_key(im), set()).add(i)
+    # a logo or ornament comes back in the same place on page after page; the same picture elsewhere is a figure used again
+    repeated = {k for k, pages in seen_on.items() if n_pages >= 3 and len(pages) >= max(3, n_pages // 2)}
+    stats = stats if stats is not None else {}
 
     result: list[list[Picture]] = []
     for i, page in enumerate(doc):
@@ -342,9 +518,16 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
         taken: list[pymupdf.Rect] = []
         for im in found:
             r = pymupdf.Rect(im["bbox"]) & page_rect
-            if r.is_empty or im["xref"] in repeated:
+            if r.is_empty:
+                continue
+            if _place_key(im) in repeated:
+                stats["repeated"] = stats.get("repeated", 0) + 1
                 continue
             if min(r.width, r.height) < MIN_IMAGE_SIDE or r.width * r.height < MIN_IMAGE_AREA:
+                stats["small"] = stats.get("small", 0) + 1
+                continue
+            if _inline_in_text(r, raw[i], body):
+                stats["inline"] = stats.get("inline", 0) + 1
                 continue
             if r.width * r.height >= BACKGROUND_SHARE * page_rect.width * page_rect.height:
                 continue
@@ -364,32 +547,42 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
             figures = _vector_figures(page, raw[i], caps, taken, body)
         except Exception:  # noqa: BLE001 - vector detection is best effort
             figures = []
+        if not figures and not taken:
+            try:
+                diagram = _uncaptioned_diagram(page, raw[i], taken, body)
+            except Exception:  # noqa: BLE001
+                diagram = None
+            if diagram is not None:
+                figures = [(diagram, "", None, True)]
+        try:  # symbols and icons drawn as vectors, whatever else the page has (not where a figure already is)
+            icons = _vector_drawings(page, raw[i], taken + [f[0] for f in figures], body)
+        except Exception:  # noqa: BLE001
+            icons = []
+        figures = figures + [(r, "", None, True) for r in icons]
         for k, (region, num, cap, above) in enumerate(figures, 1):
             clip = (region + (-3, -3, 3, 3)) & page_rect
-            if above:
+            if cap is None:
+                pass  # no caption to keep out of the picture
+            elif above:
                 clip.y1 = min(clip.y1, cap["y0"] - 0.5)  # the caption stays text
             else:
                 clip.y0 = max(clip.y0, cap["y1"] + 0.5)
             stem = f"p{i + 1:03d}-v{k}"
-            name = _save_svg(doc, page, clip, images_dir, stem)
-            if name is None:  # a figure the SVG route cannot do (too big, odd content): a PNG is still a picture
-                try:
-                    zoom = max(1.5, min(3.0, MAX_IMAGE_EDGE / max(clip.width, clip.height)))
-                    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, alpha=False)
-                    name = _save_pixmap(pix, images_dir, stem)
-                except Exception:  # noqa: BLE001
-                    continue
+            name = save_region(doc, page, clip, images_dir, stem)
+            if name is None:
+                continue
             out.append((region.y0, region.y1, region.x0, region.x1, name, num, figure_labels(raw[i], region, cap)))
         out.sort()
         result.append(out)
     return result
 
 
-def extract_pages(pdf_path: str | Path, images_dir: str | Path | None = None) -> list[list[Paragraph]]:
+def extract_pages(pdf_path: str | Path, images_dir: str | Path | None = None, stats: dict | None = None) -> list[list[Paragraph]]:
     """Return one list of Paragraphs per page (header/footer removed).
 
-    With `images_dir`, the raster pictures are saved there and appear in the paragraph list (at their vertical
-    position) as paragraphs whose `image` is the file name."""
+    With `images_dir`, the pictures are saved there and appear in the paragraph list (at their vertical
+    position) as paragraphs whose `image` is the file name. `stats` (a dict) receives how many pictures were left out on
+    purpose: "small", "inline", "repeated" (see `_extract_images`)."""
     with pymupdf.open(pdf_path) as doc:
         heights = [p.rect.height for p in doc]
         raw = [_raw_page(p) for p in doc]
@@ -401,7 +594,7 @@ def extract_pages(pdf_path: str | Path, images_dir: str | Path | None = None) ->
                 weighted.extend([round(b["size"], 1)] * min(b["chars"], 400))
         body = statistics.median(weighted) if weighted else 0.0
 
-        pictures = _extract_images(doc, Path(images_dir), raw, body) if images_dir else [[] for _ in raw]
+        pictures = _extract_images(doc, Path(images_dir), raw, body, stats) if images_dir else [[] for _ in raw]
 
     # repeated header/footer detection
     n_pages = len(raw)

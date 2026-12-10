@@ -114,21 +114,35 @@ function paintProjects(select) {
   if (keep) sel.value = keep;
 }
 
+/** A message in the middle of the window for work the user waits for (the status bar alone is easy to miss); returns the function that removes it. */
+function showWait(text) {
+  const el = document.createElement("div");
+  el.className = "wait";
+  el.setAttribute("role", "status");
+  el.innerHTML = '<div class="wait-card"><div class="wait-spin"></div><div class="wait-text"></div></div>';
+  el.querySelector(".wait-text").textContent = text;
+  document.body.appendChild(el);
+  return () => el.remove();
+}
+
 $("project").onchange = (e) => e.target.value && openProject(e.target.value);
 
 $("upload").onchange = async (e) => {
   const f = e.target.files[0];
-  if (!f) return;
+  e.target.value = "";
+  if (f) await uploadPdf(f);
+};
+async function uploadPdf(f) {
   say(t("uploading"), "busy");
+  const done = showWait(t("uploading"));
   try {
     const r = await api(`/api/projects?name=${encodeURIComponent(f.name)}`, { method: "PUT", body: f });
     const s = await r.json();
     await refreshProjects(s.id);
     await openProject(s.id);
     say(t("opened", { name: f.name, n: s.pages.length }), "ok");
-  } catch (err) { say(err.message); }
-  e.target.value = "";
-};
+  } catch (err) { say(err.message); } finally { done(); }
+}
 
 // ---- project import / export / removal (the top bar). "Export project" is a whole-project backup (.zip with the
 // source PDF, translation, glossary and progress); it is not the translation export (PDF / ePUB / AsciiDoc) of the
@@ -138,15 +152,36 @@ const safeName = (s) => s.replace(/[\\/:*?"<>|]/g, "_");
 $("import-file").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = "";
-  if (!f) return;
+  if (f) await importProject(f);
+};
+async function importProject(f) {
   say(t("importing"), "busy");
+  const done = showWait(t("importing"));
   try {
     const s = await (await api("/api/projects/import", { method: "POST", body: f })).json();
     await refreshProjects(s.id);
     await openProject(s.id);
     say(t("imported", { name: s.source_name, n: s.pages.length }), "ok");
-  } catch (err) { say(t("import_fail", { err: err.message })); }
-};
+  } catch (err) { say(t("import_fail", { err: err.message })); } finally { done(); }
+}
+
+// ---- drag a PDF (a new project) or a project backup (.zip) into the window
+{
+  const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+  let depth = 0;
+  window.addEventListener("dragenter", (e) => { if (hasFiles(e)) { depth++; document.body.dataset.drop = t("drop_hint"); document.body.classList.add("dropping"); } });
+  window.addEventListener("dragleave", (e) => { if (hasFiles(e) && --depth <= 0) { depth = 0; document.body.classList.remove("dropping"); } });
+  window.addEventListener("dragover", (e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; } }); // (without this the window would open the file itself)
+  window.addEventListener("drop", async (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    depth = 0; document.body.classList.remove("dropping");
+    const f = [...e.dataTransfer.files].find((x) => /\.(pdf|zip)$/i.test(x.name));
+    if (!f) return say(t("drop_unsupported"));
+    if (window.pdftranHasUnsaved && window.pdftranHasUnsaved() && !confirm(t("discard_edit"))) return;
+    await (/\.zip$/i.test(f.name) ? importProject(f) : uploadPdf(f));
+  });
+}
 $("btn-proj-export").onclick = async () => {
   if (!pid) return;
   say(t("packing"), "busy");
@@ -177,7 +212,8 @@ function closeProject() {
   pdfCells = []; rightSections = []; rowEls = [];
   statusOwns = false;
   $("project").value = "";
-  for (const id of ["btn-run", "btn-gloss", "btn-export", "btn-proj-export", "btn-proj-delete"]) $(id).disabled = true;
+  for (const id of ["btn-run", "btn-gloss", "btn-export", "btn-proj-export", "btn-proj-delete", "btn-figure"]) $(id).disabled = true;
+  setFigureMode(false);
   say("");
 }
 
@@ -196,7 +232,9 @@ async function openProject(id) {
   updatePager();
   es = new EventSource(`/api/projects/${id}/events`);
   es.onmessage = (ev) => onEvent(JSON.parse(ev.data));
+  const sk = info.skipped || {}, skipped = (sk.small || 0) + (sk.inline || 0) + (sk.repeated || 0);
   if (info.upgraded) say(t("upgraded", { n: info.upgraded }), "info");
+  else if (skipped) say(t("skipped_images", { n: skipped, small: sk.small || 0, inline: sk.inline || 0, repeated: sk.repeated || 0 }), "info"); // what was left out on purpose
 }
 
 /** The semi-transparent "this page is being translated" overlay (hidden unless its row has .translating). */
@@ -204,7 +242,7 @@ async function openProject(id) {
 const busyHtml = () => '<div class="busy" aria-hidden="true"><div class="scan"></div></div>';
 
 // ---------------------------------------------------------------- rows: one page = one row (PDF | translation)
-let renderObserver = null;
+let renderObserver = null, viewObserver = null;
 async function buildRows() {
   $("holder").append($("tools"), $("pager"), $("fontctl"), $("zoomctl"), $("btn-export")); // rescue them before the old header is wiped
   rows.innerHTML = '<div class="rows-head"><div class="hcell"><span data-i18n="hd_src"></span></div><div class="hcell"><span data-i18n="hd_tr"></span></div></div>';
@@ -217,6 +255,12 @@ async function buildRows() {
     for (const en of entries) if (en.isIntersecting) renderPdfPage(en.target);
   }, { root: rows, rootMargin: "600px 0px" });
 
+  const pdfPages = await Promise.all(info.pages.map((p) => pdf.getPage(p.n))); // (one after the other, 372 pages take seconds)
+  if (viewObserver) viewObserver.disconnect();
+  viewObserver = new IntersectionObserver((entries) => { // the translation of a page is only converted to HTML once it is near the window
+    for (const en of entries) { en.target._near = en.isIntersecting; if (en.isIntersecting) renderView(en.target); }
+  }, { root: rows, rootMargin: "800px 0px" });
+
   for (const p of info.pages) {
     const row = document.createElement("div");
     row.className = "row";
@@ -228,7 +272,12 @@ async function buildRows() {
     pdfDiv.className = "pdf-page";
     pdfDiv.dataset.page = p.n;
     pdfDiv.innerHTML = `<span class="page-label" data-n="${p.n}">${t("page_label", { n: p.n })}</span>` + busyHtml();
-    pdfDiv._page = await pdf.getPage(p.n);
+    pdfDiv._page = pdfPages[p.n - 1];
+    const layer = document.createElement("div"); // frames of the figures marked by hand; takes the mouse in figure mode
+    layer.className = "mfig-layer";
+    pdfDiv.appendChild(layer);
+    pdfDiv._layer = layer;
+    attachFigureDraw(layer, p.n);
     src.appendChild(pdfDiv);
 
     const sec = document.createElement("div");
@@ -242,7 +291,7 @@ async function buildRows() {
         <span class="fmt"><button data-fmt="bold" data-i18n-attr="title:fmt_bold"><b>B</b></button><button data-fmt="italic" data-i18n-attr="title:fmt_italic"><i>I</i></button><button data-fmt="code" data-i18n-attr="title:fmt_code">&lt;/&gt;</button><button data-fmt="link" data-i18n-attr="title:fmt_link">🔗</button></span>
         <button class="mode" data-i18n="mode_src" data-i18n-attr="title:mode_tip"></button>
         <button class="save primary" data-i18n="save" data-i18n-attr="title:save_tip"></button><button class="cancel" data-i18n="cancel"></button></span></div>
-      <div class="tr-body"><div class="view"><div class="placeholder" data-i18n="placeholder"></div></div>
+      <div class="tr-body"><div class="view"></div>
         <div class="gedit"></div>
         <textarea class="editor" spellcheck="false"></textarea>
         <div class="editor-hint" data-i18n-html="editor_hint"></div></div></div>`;
@@ -266,6 +315,7 @@ async function buildRows() {
 
     row.append(src, sec);
     rows.appendChild(row);
+    viewObserver.observe(sec);
     rowEls.push(row); pdfCells.push(pdfDiv); rightSections.push(sec);
   }
   applyStaticI18n(); // the page cards and the header were written as empty templates
@@ -299,6 +349,107 @@ async function renderPdfPage(div) {
   canvas.width = vp.width; canvas.height = vp.height;
   div.prepend(canvas);
   await div._page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+}
+
+// ---------------------------------------------------------------- figures marked by hand
+// Figure mode: drag a frame on a source page; the server saves that part of the page as a picture and puts it into the
+// page's source and translation. Frames are sent as shares of the page (0..1, top left), so zoom and column width do not matter.
+let figureMode = false, drawing = null;
+function setFigureMode(on) {
+  figureMode = on && !!pid && !(info && info.running);
+  if (!figureMode) cancelDrawing();
+  document.body.classList.toggle("figure-mode", figureMode);
+  $("btn-figure").setAttribute("aria-pressed", figureMode ? "true" : "false");
+  setBtn("btn-figure", null, t(figureMode ? "fig_on" : "fig_off"));
+}
+$("btn-figure").onclick = () => { setFigureMode(!figureMode); if (figureMode) say(t("fig_on_msg"), "info"); };
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !figureMode) return;
+  if (drawing) cancelDrawing(); else setFigureMode(false);
+});
+function cancelDrawing() {
+  if (drawing) drawing.band.remove();
+  drawing = null;
+}
+function attachFigureDraw(layer, n) {
+  const point = (e) => {
+    const r = layer.getBoundingClientRect(); // (read again: the page may have scrolled while dragging)
+    const clamp = (v) => Math.min(1, Math.max(0, v));
+    return { x: clamp((e.clientX - r.left) / r.width), y: clamp((e.clientY - r.top) / r.height), w: r.width, h: r.height };
+  };
+  const paint = (a, b) => {
+    const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+    Object.assign(drawing.band.style, { left: x0 * 100 + "%", top: y0 * 100 + "%", width: (x1 - x0) * 100 + "%", height: (y1 - y0) * 100 + "%" });
+    return [x0, y0, x1, y1];
+  };
+  layer.addEventListener("pointerdown", (e) => {
+    if (!figureMode || e.button !== 0 || e.target.closest(".mfig-box .x")) return;
+    cancelDrawing();
+    const band = document.createElement("div");
+    band.className = "mfig-draw";
+    layer.appendChild(band);
+    drawing = { n, band, start: point(e) };
+    layer.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  layer.addEventListener("pointermove", (e) => { if (drawing && drawing.band.parentElement === layer) paint(drawing.start, point(e)); });
+  layer.addEventListener("pointerup", (e) => {
+    if (!drawing || drawing.band.parentElement !== layer) return;
+    const end = point(e), rect = paint(drawing.start, end);
+    const tiny = (rect[2] - rect[0]) * end.w < 12 || (rect[3] - rect[1]) * end.h < 12; // a click, not a frame
+    cancelDrawing();
+    if (!tiny) submitFigure(n, rect);
+  });
+  layer.addEventListener("pointercancel", cancelDrawing);
+}
+async function refreshInfo() {
+  // after something the user just did: show it now (the page list with its frames, then the translation) instead of waiting
+  // for the delayed reload an event would schedule; the event that follows carries the same version and is not a reason to reload
+  const s = await (await api(`/api/projects/${pid}`)).json();
+  info = { ...info, ...s };
+  applyStatus(s);
+  lastVersion = s.version;
+  await reloadAdoc();
+}
+async function submitFigure(n, rect) {
+  try {
+    const res = await (await api(`/api/projects/${pid}/pages/${n}/figures`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ rect }) })).json();
+    await refreshInfo();
+    say(t(res.translated ? "fig_added_tr" : "fig_added", { n }), "ok");
+  } catch (err) { say(err.message); }
+}
+async function deleteFigure(n, name) {
+  if (!confirm(t("fig_confirm_delete"))) return;
+  try {
+    await api(`/api/projects/${pid}/pages/${n}/figures/${encodeURIComponent(name)}`, { method: "DELETE" });
+    await refreshInfo();
+    say(t("fig_deleted", { n }), "ok");
+  } catch (err) { say(err.message); }
+}
+/** Draw the frames of the marked figures (again only where a page's list changed). */
+function paintFigures(s) {
+  for (const p of s.pages) {
+    const layer = pdfCells[p.n - 1]?._layer;
+    if (!layer) continue;
+    const sig = JSON.stringify(p.manual || []);
+    if (layer._sig === sig) continue;
+    layer._sig = sig;
+    layer.querySelectorAll(".mfig-box").forEach((el) => el.remove());
+    for (const f of p.manual || []) {
+      const [x0, y0, x1, y1] = f.frac;
+      const box = document.createElement("div");
+      box.className = "mfig-box";
+      Object.assign(box.style, { left: x0 * 100 + "%", top: y0 * 100 + "%", width: (x1 - x0) * 100 + "%", height: (y1 - y0) * 100 + "%" });
+      const x = document.createElement("button");
+      x.type = "button"; x.className = "x"; x.textContent = "✕";
+      x.title = t("fig_delete");
+      x.setAttribute("aria-label", t("fig_delete"));
+      x.onclick = (ev) => { ev.stopPropagation(); deleteFigure(p.n, f.name); };
+      box.appendChild(x);
+      layer.appendChild(box);
+    }
+  }
 }
 
 /** Top bar layout. The project list's right edge lines up with the right edge of the PDF pane (the rows grid: padding 12,
@@ -345,6 +496,15 @@ window.addEventListener("resize", () => {
   resizeTimer = setTimeout(sizePdfCells, 250);
 });
 
+/** Show a page's translation, if it is near the window and its text changed since it was last shown. Converting all
+ * 372 pages of a book to HTML (formulas, code colouring) takes seconds, so a page is converted when it comes near. */
+function renderView(sec) {
+  if (isEditing(sec) || !sec._near || sec._src === undefined || sec._shown === sec._src) return; // never overwrite what the user is typing
+  sec._shown = sec._src;
+  const view = sec.querySelector(".view");
+  if (sec._src) view.innerHTML = adocToHtml(sec._src);
+  else view.innerHTML = `<div class="placeholder" data-i18n="placeholder">${t("placeholder")}</div>`;
+}
 async function reloadAdoc() {
   if (!pid) return;
   const text = await (await api(`/api/projects/${pid}/adoc`)).text();
@@ -352,11 +512,8 @@ async function reloadAdoc() {
   const byPage = {};
   for (let i = 1; i < parts.length; i += 2) byPage[+parts[i]] = parts[i + 1].trim();
   for (const sec of rightSections) {
-    if (isEditing(sec)) continue; // never overwrite what the user is typing
-    const n = +sec.dataset.page, view = sec.querySelector(".view");
-    const src = byPage[n];
-    if (src) view.innerHTML = adocToHtml(src);
-    else view.innerHTML = `<div class="placeholder" data-i18n="placeholder">${t("placeholder")}</div>`;
+    sec._src = byPage[+sec.dataset.page] ?? "";
+    renderView(sec);
   }
 }
 
@@ -512,6 +669,9 @@ function applyStatus(s) {
   setBtn("btn-stale", null, t("stale_tip_n", { n: stale.length }));
   $("stale-count").textContent = stale.length;
   $("btn-gloss").disabled = s.running;
+  $("btn-figure").disabled = s.running || !pid; // marking changes the page's source: not while it is being translated
+  if (s.running && figureMode) setFigureMode(false);
+  paintFigures(s);
   $("btn-proj-delete").disabled = s.running; // a running translation must be stopped first
   // export only once everything is translated (pages made stale by a glossary edit still have their translation)
   const allDone = s.pages.length > 0 && s.pages.every((p) => ["done", "stale"].includes(p.status));
@@ -705,8 +865,29 @@ function decorateFigures(root) {
     b.type = "button"; b.className = "fig-save"; b.title = t("fig_save"); b.setAttribute("aria-label", t("fig_save"));
     b.innerHTML = '<svg class="ic"><use href="#i-download"/></svg>';
     c.appendChild(b);
+    for (const [cls, icon, key] of [["fig-up", "up", "fig_up"], ["fig-down", "down", "fig_down"]]) { // move the figure one block up / down
+      const m = document.createElement("button");
+      m.type = "button"; m.className = "fig-move " + cls; m.title = t(key); m.setAttribute("aria-label", t(key));
+      m.innerHTML = `<svg class="ic"><use href="#i-${icon}"/></svg>`;
+      c.appendChild(m);
+    }
   });
 }
+async function moveFigure(btn) {
+  const block = btn.parentElement, sec = block.closest(".tr-page");
+  const name = decodeURIComponent(new URL(block.querySelector("img").getAttribute("src"), location.href).pathname.split("/").pop());
+  try {
+    await api(`/api/projects/${pid}/pages/${sec.dataset.page}/figures/${encodeURIComponent(name)}/move`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ delta: btn.classList.contains("fig-up") ? -1 : 1 }) });
+    await refreshInfo(); // the page list and, through the version, the translation
+  } catch (err) { say(err.message); }
+}
+document.addEventListener("click", (e) => {
+  const m = e.target.closest && e.target.closest(".fig-move");
+  if (!m) return;
+  e.stopPropagation();
+  moveFigure(m);
+});
 document.addEventListener("click", (e) => {
   const b = e.target.closest && e.target.closest(".fig-save");
   if (!b) return;
@@ -1025,6 +1206,7 @@ function repaintLang() {
   paintProjects();
   paintKeyState();
   showImages(settings.page_images === true);
+  setFigureMode(figureMode);
   for (const el of document.querySelectorAll(".page-label")) el.textContent = t("page_label", { n: el.dataset.n });
   if (info && pid) { applyStatus(info); updatePager(); }
   else { setBtn("btn-run", null, t("run_start")); setBtn("btn-stale", null, t("stale_tip")); setBtn("btn-export", null, t("export_tip_wait")); }
@@ -1049,6 +1231,7 @@ $("lang-btn").addEventListener("click", () => { const v = nextOf(LANG_ORDER, get
   applyStaticI18n();
   syncMenuLabels();
   paintCtrls();
+  setFigureMode(false);
   say("");
   // one-time migration: an earlier version kept the key in the browser's localStorage
   const legacy = localStorage.getItem(KEY_LS);

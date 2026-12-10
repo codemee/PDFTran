@@ -88,7 +88,19 @@ select:hover { background: var(--soft-hover); }
 .tr-body .imageblock { position: relative; padding: 0 38px; }
 .fig-save { position: absolute; top: 0; right: 2px; width: 30px; height: 30px; padding: 0; display: grid; place-items: center;
   border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); opacity: 0; transition: opacity .12s; cursor: pointer; }
-.fig-save .ic { width: 16px; height: 16px; }
+.fig-save .ic, .fig-move .ic { width: 16px; height: 16px; }
+.fig-move { position: absolute; right: 2px; width: 30px; height: 30px; padding: 0; display: grid; place-items: center;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); opacity: 0; transition: opacity .12s; cursor: pointer; }
+.fig-up { top: 34px; }
+.wait { position: fixed; inset: 0; z-index: 9998; display: grid; place-items: center; background: color-mix(in srgb, var(--panel) 55%, transparent); }
+.wait-card { display: flex; align-items: center; gap: 14px; padding: 18px 26px; border-radius: 14px; background: var(--panel); border: 1px solid var(--line);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, .22); font-size: 16px; font-weight: 600; color: var(--ink); }
+.wait-spin { width: 24px; height: 24px; border-radius: 50%; border: 3px solid color-mix(in srgb, var(--accent) 25%, transparent); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+body.dropping::after { content: attr(data-drop); position: fixed; inset: 8px; z-index: 9999; display: grid; place-items: center; pointer-events: none;
+  border: 3px dashed var(--accent); border-radius: 14px; background: color-mix(in srgb, var(--panel) 82%, transparent); color: var(--ink); font-size: 20px; font-weight: 600; }
+.fig-down { top: 68px; }
+.imageblock:hover .fig-move, .fig-move:focus-visible { opacity: .92; }
+.fig-move:hover { border-color: var(--accent); }
 .imageblock:hover .fig-save, .fig-save:focus-visible { opacity: .92; }
 .fig-save:hover { border-color: var(--accent); }
 /* formulas: the button sits beside a display formula, above the corner of an inline one; shown on hover */
@@ -149,6 +161,15 @@ select:hover { background: var(--soft-hover); }
 
 .pdf-page { position: relative; background: #fff; border-radius: 8px; overflow: hidden; box-shadow: 0 0 0 1px var(--line), 0 4px 14px rgba(28,36,48,.06); }
 .pdf-page canvas { display: block; width: 100%; height: 100%; }
+/* figures marked by hand: the layer over each PDF page (frames of the marked figures; in figure mode it takes the mouse and draws a new frame) */
+.mfig-layer { position: absolute; inset: 0; pointer-events: none; touch-action: none; }
+body.figure-mode .mfig-layer { pointer-events: auto; cursor: crosshair; background: color-mix(in srgb, var(--accent) 5%, transparent); }
+body.figure-mode .pdf-page { user-select: none; }
+.mfig-box { position: absolute; box-sizing: border-box; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 3px; pointer-events: none; }
+.mfig-box .x { position: absolute; top: -2px; right: -2px; width: 24px; height: 24px; display: none; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 0 3px 0 6px; background: var(--accent); color: var(--on-accent); font-size: 15px; line-height: 1; cursor: pointer; }
+body.figure-mode .mfig-box .x { display: flex; pointer-events: auto; }
+.mfig-draw { position: absolute; box-sizing: border-box; border: 2px dashed var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); pointer-events: none; }
+body.figure-mode .page-label { pointer-events: none; }
 .page-label { position: absolute; top: 8px; right: 10px; background: rgba(28,36,48,.6); color: #fff; padding: 1px 10px; border-radius: 999px; font-size: 12px; }
 
 /* the card is as tall as its PDF page (row height comes from the PDF); long translations scroll inside */
@@ -314,6 +335,9 @@ dialog h2 small { font-size: 12px; color: var(--mute); font-weight: normal; marg
 .modelrow select, .modelrow input { flex: 1; min-width: 0; max-width: none; }
 .modelrow select { padding: 8px 12px; }
 .form small.err { color: var(--err); }
+/* the settings dialog is as wide as its model list needs (the longest model name); the hints wrap instead of widening it */
+#settings-dialog { width: fit-content; min-width: min(460px, 92vw); max-width: min(900px, 92vw); }
+#settings-dialog .form small, #settings-dialog .form label > span, #settings-dialog .form .lbl { width: 0; min-width: 100%; }
 /* on/off icon button (e.g. "attach the page picture") */
 .ib.toggle[aria-pressed="true"] { background: var(--toggle-on); color: var(--accent-text); } /* on = a solid fill, no outline */
 .ib.toggle[aria-pressed="true"]:hover:not(:disabled) { background: var(--toggle-on-hover); color: var(--accent-text); }

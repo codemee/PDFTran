@@ -190,3 +190,39 @@ def test_a_page_announces_that_it_is_running_before_the_model_answers(sample_pdf
     proj.translate_page(1, watcher)
     page, version_during, status_during = seen[0]
     assert status_during == "running" and version_during > before
+
+
+def test_new_term_does_not_mark_pages_that_already_use_its_target(sample_pdf, tmp_path):
+    proj = Project.create(tmp_path / "o", "s", sample_pdf.read_bytes(), "s")
+    proj.run(Fake())
+    proj.pages[1]["translation"] += "\n\n這一頁已經寫成分頁邊界。"  # same wording as the term that arrives later
+
+    class Reports(Fake):
+        def __call__(self, req):
+            res = super().__call__(req)
+            res.new_terms = [{"source": "page boundary", "target": "分頁邊界"}]
+            return res
+
+    proj.run(Reports(), [3])
+    assert [p["status"] for p in proj.pages] == ["done", "done", "done"]
+
+
+def test_an_unescaped_bracket_in_a_formula_is_fixed_when_a_page_is_translated_edited_and_loaded(sample_pdf, tmp_path):
+    bad, good = r"latexmath:[\mathbf{R}^{[0,1]}]", r"latexmath:[\mathbf{R}^{[0,1\]}]"
+
+    class Forgetful:
+        def __call__(self, req):
+            return TranslationResult(page_translation=f"向量空間 {bad}", carry_translation=f"承接 {bad}" if req.carry_source else None)
+
+    root = tmp_path / "out"
+    proj = Project.create(root, "sample", sample_pdf.read_bytes(), "sample")
+    proj.run(Forgetful())
+    assert all(good in pg["translation"] and bad not in pg["translation"] for pg in proj.pages)       # a whole run
+    assert good in next(pg["carry_translation"] for pg in proj.pages if pg.get("carry_translation"))
+    proj.run(Forgetful(), [2])                                                                         # retranslating one page
+    assert good in proj.pages[1]["translation"] and bad not in proj.pages[1]["translation"]
+    proj.edit_page(1, f"手動 {bad}")                                                                   # a hand edit
+    assert proj.pages[0]["translation"] == f"手動 {good}"
+    proj.pages[2]["translation"] = f"舊的 {bad}"                                                       # a project saved before the fix
+    proj.save()
+    assert Project.load(root, "sample").pages[2]["translation"] == f"舊的 {good}"

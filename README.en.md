@@ -77,6 +77,7 @@ Buttons are icons only: **hover an icon to see its label** (tooltip). Each funct
 | | Square | Stop (only while translating) |
 | | Refresh (orange icon) | Re-translate affected pages (appears after a glossary edit; the corner number = pages) |
 | | Image (toggle) | Attach the whole page picture when translating (off by default; a light-blue fill when on; costs more, see below) |
+| | Crop frame (toggle) | **Mark a figure by hand**: when on, **drag a frame** around a figure on the source page and it is inserted into the translation (see below); greyed out while translating |
 | | Book | Glossary |
 | | ◀ ▶ and "page N / M" | Paging (at the right of that column); **type a page number** into the middle box and press Enter to jump there (out-of-range numbers stop at the first / last page; Esc cancels) |
 | The *translation* row | A−　14　A+ | **Font size of the translation** (11–28 px); click the number to reset to the default 14; the setting is remembered |
@@ -121,7 +122,7 @@ When a PDF is opened, the **pictures** on its pages are saved as files; while tr
 | What is extracted | Raster pictures: photos, screenshots, scanned illustrations, charts embedded as pictures |
 | Vector figures | Figures drawn with lines and text (flowcharts, network diagrams, function plots…): when one sits **right next to a caption** ("Figure 1-2 …", "圖 1-2 …", below or above it) it is extracted together with its labels and saved as an **SVG vector figure** (no blur when enlarged; the text in it is turned into paths, so no fonts are needed) |
 | Text in a figure | The text in a figure ("Input layer", "Bias"…) is **taken out and translated**, and shown as a table under the figure (see below); the figure itself is not changed |
-| What is not | Tiny pictures (icons, bullets, rules), page-sized backgrounds, logos repeated on every page, pictures in the header / footer area; tables and shaded text boxes (handled as ordinary text) |
+| What is not | Tiny dots and rules (< 10 pt), symbols inside a line of text, page-sized backgrounds, logos or ornaments repeated **in the same place** on page after page, pictures in the header / footer area; tables and shaded text boxes (only rectangles and horizontal / vertical lines, handled as ordinary text). Symbols and small icons **are kept**, and so is the same picture used again in other places (such as the icon of each box in a book); what was left out is reported in the status bar when a project is opened |
 | Text in a picture | Short labels inside a picture (axis ticks, legends) are not translated as separate text; the picture is shown as it is. The caption ("Figure 1.7 …") is ordinary text and is translated |
 | Where they live | The project's `images/` folder (raster `p002-1.png` = page 2, first picture; vector `p002-v1.svg`); the translation refers to them as `image::images/p002-v1.svg[圖片]` |
 | Export | **PDF and ePUB** include them (ePUB keeps the SVG as vector; the PDF draws the SVG as a picture at 3× its size); **AsciiDoc** becomes a `.zip` (the `.adoc` plus `images/`) when there are pictures, otherwise they would be lost; **Export project** packs them too |
@@ -136,7 +137,16 @@ When a PDF is opened, the **pictures** on its pages are saved as files; while tr
   - Numbers, units, plain symbols and variable names (x₀, w₁, z, +) are not listed; with nothing to translate there is no table.
   - It is an ordinary AsciiDoc table, so you can edit the translations in the editor; PDF and ePUB exports have it too.
   - Text in a raster picture (a photo, a screenshot) is handled when it is part of the PDF's text layer; **pixel text inside an image (a scan) is not**, since there is no text to take.
-- **Vector figures are recognised by their caption**: a figure drawn by a plotting or diagram tool is not a picture in the PDF but a pile of drawing commands, which the program cannot tell from a table or a shaded text box; so only drawings that are "right next to a caption and contain no running text" count as a figure. **A vector figure without a caption is not extracted** (its text is translated as usual, the drawing does not appear in the translation); for such pages switch on "**attach the whole page picture**" or add the figure by hand in the editor. A paragraph that merely mentions a figure ("Figure 1-7 shows …") is not taken for a caption.
+- **Vector figures are judged by how they are drawn, no caption needed**: a figure drawn by a plotting or diagram tool is not a picture in the PDF but a pile of drawing commands. A drawing made of **curves and slanted lines** is a figure (icons, symbols, sketches, diagrams), whatever its size and with or without a caption; thin lines and outlined boxes next to it (the nodes of a flow chart) and the short labels on it join the same figure, and those labels are not translated separately. Tables, shaded text boxes and rules are made of rectangles and horizontal / vertical lines only and are not taken for figures; neither is a drawing with running text on it (a rounded text box) or one in the header / footer band. **A figure drawn only with horizontal / vertical lines** (say a flow chart of boxes and right-angle connectors) still needs a "Figure N" caption to be found; for a missed one switch on "**attach the whole page picture**" or frame it yourself with "**Mark a figure by hand**" (below). A paragraph that merely mentions a figure ("Figure 1-7 shows …") is not taken for a caption.
+- **Move a figure**: hover over a figure in the translation and three buttons appear at its right: **download, ↑, ↓**. ↑ / ↓ move the figure up or down by **one block** (a paragraph, a heading or a whole list is one block), with no need to edit the AsciiDoc. The figure's text table directly below it **moves with it**; a page you moved a figure on is marked *edited*, so *Retranslate* asks first (a retranslation puts the figure back where the model places it). Not possible while translating.
+- **Mark a figure by hand** (for figures the detection misses):
+  1. Click the **crop frame** icon in the *original PDF* row to turn it on (the icon changes colour; not available while translating).
+  2. **Press and drag** on a source page to frame the whole figure and release; a frame that is too small (just a click) is ignored. **Esc** cancels a drag; Esc again (or clicking the icon) turns the mode off.
+  3. The area is saved as an SVG (a PNG when it is too big or cannot be one); the text inside the frame becomes part of the figure and is **not translated separately** (a caption is excepted: it is translated as usual; so is a text block only partly inside the frame).
+  4. The figure goes to a fitting place in the translation: before the caption with its number when there is one, otherwise by how much text lies above and below it on the page (a figure right above a heading goes before that heading in the translation); fix it with the **↑ ↓ buttons** next to the figure (see *Move a figure* below) if it is off. On a page that is not translated yet, the model places it when it translates.
+  5. A marked figure has a blue frame; with the mode on its corner shows a **✕** to delete it (the text comes back). Framing an existing figure (found by the detection or marked earlier) **replaces** it.
+  - On a page that is already translated, the text that was inside the frame **stays in the translation**: use the page's *Retranslate* to fold it into the figure.
+  - Hand-marked figures are protected: a new picture extraction or a new page plan does not overwrite them.
 - **Figure and table size**: figures **scale with the font size** (A− / A＋); next to it two sliders set the **figure zoom** (a multiplier on top of the font-based size) and the **table font** (50%-150%; tables are already a little smaller than body text with tighter cells). Click the percentage to reset to 100%; the settings are remembered.
 - **Figure zoom window**: **click a figure** to open a zoom window - ＋ / − or Ctrl+wheel to zoom, drag to pan, "100%" to fit the window, Esc to close.
 - **Old projects get their pictures automatically**: pictures are extracted by scanning the whole PDF when a project is created (a PDF is opened); a project made before this feature, or before a later improvement of the detection (e.g. before vector figures), is **scanned once the first time it is opened**; the status bar tells you how many pictures were added; a vector figure an earlier version saved as a PNG is **replaced by an SVG**, other pictures a page already has are left alone. **Translating the text in a figure needs the model, so an old page gets its table only when that page is translated again**. On pages already translated the picture goes before the caption **with the same number** ("圖 1-2" for "Figure 1-2"), else before the first figure caption, else at the end of the page; fix the position with ↑ ↓ in the graphical editor. When you re-translate later, pictures are placed by their position in the original. Importing a project file exported by an older version works the same way.
@@ -146,7 +156,7 @@ When a PDF is opened, the **pictures** on its pages are saved as files; while tr
 
 ![Formula preview](https://raw.githubusercontent.com/codemee/PDFTran/main/docs/images/math.png)
 
-LaTeX formulas in the translation are drawn with the bundled [KaTeX](https://katex.org/) (no network needed). **Formulas can be saved as SVG**: hover a formula and press its download button (beside a display formula, above the top-right corner of an inline one), or press "Formulas" in the export window to pack every formula, one SVG each, into a `.zip` (`p012-eq3.svg` = formula 3 of page 12; the SVGs are made by the bundled [MathJax](https://www.mathjax.org/), with the glyphs turned into paths so no fonts are needed). While translating, the model writes formulas in the AsciiDoc syntax below, and you can type them yourself when editing:
+LaTeX formulas in the translation are drawn with the bundled [KaTeX](https://katex.org/) (no network needed). A `]` inside a formula (such as `[0,1]`) that the model left without its backslash is escaped to `\]` automatically when a page is saved or a project is opened, so it no longer shows as red source. **Formulas can be saved as SVG**: hover a formula and press its download button (beside a display formula, above the top-right corner of an inline one), or press "Formulas" in the export window to pack every formula, one SVG each, into a `.zip` (`p012-eq3.svg` = formula 3 of page 12; the SVGs are made by the bundled [MathJax](https://www.mathjax.org/), with the glyphs turned into paths so no fonts are needed). While translating, the model writes formulas in the AsciiDoc syntax below, and you can type them yourself when editing:
 
 | Kind | Syntax | Example |
 |---|---|---|
@@ -203,7 +213,7 @@ If the system is set to *reduce motion*, the scan line and the pulsing are turne
 
 | Step | Action |
 |---|---|
-| ① | Click **Open PDF** (the document-plus icon) in the toolbar and pick a file |
+| ① | Click **Open PDF** (the document-plus icon) in the toolbar and pick a file; or simply **drag the PDF into the window** (dragging in a project backup `.zip` imports the project) |
 | ② | Click **Start translating** (the play icon); finished pages appear on the right immediately |
 | ③ | Each PDF page and its translation form one row and scroll together; page with the **◀ ▶** buttons or **PageUp / PageDown** (**Home / End** for first/last); scrolling snaps to page tops |
 | ④ | Want to fix it yourself? Click **編輯** (Edit) on that page to open the graphical editor (below), **儲存** (Save, or Ctrl+S); **取消** discards |
@@ -333,7 +343,7 @@ The scheduler watches for newly created Pods...
 ## Limitations
 
 - **Text-based PDFs** only (scanned files need OCR first).
-- Text inside images is not translated; vector figures without a caption are not extracted (see *Pictures* above); complex multi-column layouts follow PyMuPDF's reading order.
+- Text inside images is not translated; a figure drawn only with horizontal / vertical lines and without a caption is not extracted (see *Pictures* above); complex multi-column layouts follow PyMuPDF's reading order.
 
 ## More docs
 

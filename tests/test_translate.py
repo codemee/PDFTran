@@ -52,3 +52,18 @@ def test_system_prompt_asks_for_latex_maths():
     from pdftran.translate import SYSTEM_PROMPT
 
     assert "latexmath:[" in SYSTEM_PROMPT and "[latexmath]" in SYSTEM_PROMPT and "++++" in SYSTEM_PROMPT
+
+
+def test_leaked_parameter_markup_is_recovered():
+    """The model once wrote `</carry_translation><parameter name="page_translation">…` inside carry_translation: the
+    page body must still end up in page_translation (it used to come back empty and show as 'not translated')."""
+    from pdftran.translate import parse_tool_input
+
+    r = parse_tool_input({
+        "carry_translation": '承接段。</carry_translation>\n<parameter name="page_translation">本頁內文。\n\n第二段。</parameter>',
+    })
+    assert r.carry_translation == "承接段。"
+    assert r.page_translation == "本頁內文。\n\n第二段。"
+    # a properly sent key is never overridden
+    r = parse_tool_input({"page_translation": "正確", "carry_translation": 'a</carry_translation><parameter name="page_translation">b'})
+    assert r.page_translation == "正確"

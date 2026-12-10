@@ -370,6 +370,41 @@ def create_app(
         p.edit_page(n, str(body.get("text", "")))
         return {"n": n, "text": p.page_text(n)}
 
+    @app.post("/api/projects/{pid}/pages/{n}/figures")
+    async def figure_add(pid: str, n: int, body: dict):
+        """The user framed a figure on the page: `rect` = [x0, y0, x1, y1] as shares of the page (0..1, top left origin)."""
+        p = get(pid)
+        if not 1 <= n <= len(p.pages):
+            raise HTTPException(404, "沒有這一頁")
+        try:
+            entry = await asyncio.to_thread(p.add_manual_figure, n, body.get("rect"))
+        except ValueError as e:
+            raise HTTPException(409 if "翻譯進行中" in str(e) else 400, str(e)) from e
+        return {"name": entry["image"], "translated": bool(p.pages[n - 1].get("translation"))}
+
+    @app.delete("/api/projects/{pid}/pages/{n}/figures/{name}")
+    def figure_delete(pid: str, n: int, name: str):
+        p = get(pid)
+        if not 1 <= n <= len(p.pages):
+            raise HTTPException(404, "沒有這一頁")
+        try:
+            p.remove_manual_figure(n, name)
+        except ValueError as e:
+            raise HTTPException(409 if "翻譯進行中" in str(e) else 404, str(e)) from e
+        return {"ok": True}
+
+    @app.post("/api/projects/{pid}/pages/{n}/figures/{name}/move")
+    def figure_move(pid: str, n: int, name: str, body: dict):
+        """Move a figure of the translation up (`delta` < 0) or down by one block."""
+        p = get(pid)
+        if not 1 <= n <= len(p.pages):
+            raise HTTPException(404, "沒有這一頁")
+        try:
+            moved = p.move_figure(n, name, -1 if int(body.get("delta", 0)) < 0 else 1)
+        except ValueError as e:
+            raise HTTPException(409 if "翻譯進行中" in str(e) else 404, str(e)) from e
+        return {"moved": moved}
+
     @app.post("/api/projects/{pid}/stop")
     def stop(pid: str):
         get(pid).stop_flag = True

@@ -178,10 +178,34 @@ def _normalize_figure_texts(raw) -> list[dict]:
     return out
 
 
+_LEAK = re.compile(r"</?[a-z_]+>\s*<parameter name=\"([a-z_]+)\">", re.S)
+
+
+def _recover_leaked_params(data: dict) -> dict:
+    """The model sometimes writes the tool-call markup inside one string value, e.g. carry_translation ends with
+    `</carry_translation><parameter name="page_translation">…`; the later parameters then never become keys and the page
+    comes back empty. Split such a value at the markup and give the pieces back to their own keys."""
+    out = dict(data)
+    for key, value in data.items():
+        if not isinstance(value, str) or '<parameter name="' not in value:
+            continue
+        marks = list(_LEAK.finditer(value))
+        if not marks:
+            continue
+        out[key] = value[: marks[0].start()].strip()
+        for i, m in enumerate(marks):
+            end = marks[i + 1].start() if i + 1 < len(marks) else len(value)
+            piece = re.sub(r"\s*</parameter>\s*$", "", value[m.end():end].strip())
+            if not out.get(m.group(1)):  # never override a key the model did send properly
+                out[m.group(1)] = piece
+    return out
+
+
 def parse_tool_input(data) -> TranslationResult:
     data = _as_json(data)
     if not isinstance(data, dict):
         raise RuntimeError(f"submit_translation 參數格式不正確：{str(data)[:200]}")
+    data = _recover_leaked_params(data)
     carry = data.get("carry_translation")
 
     def edit(key: str) -> str | None:  # null / missing = untouched; "" = remove

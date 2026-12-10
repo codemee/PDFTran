@@ -4,14 +4,20 @@ from __future__ import annotations
 
 import json
 import re
+import statistics
 import sys
 import threading
 from pathlib import Path
 from typing import Callable
 
+import pymupdf
+
 from . import adoc, glossary
 from .carry import body_size, find_tail, first_text
-from .extract import LABEL_MAX_CHARS, Paragraph, extract_pages, normalize_caption_number, render_page_image
+from .extract import (
+    IMAGE_MARK, LABEL_MAX_CHARS, Paragraph, _raw_page, caption_number, extract_pages, figure_labels,
+    normalize_caption_number, render_page_image, save_region,
+)
 from .translate import Translator, TranslationRequest
 
 STATE_FILE = "state.json"
@@ -61,7 +67,7 @@ _IMG_MARK = re.compile(r"[ \t]*\[IMG:([\w.\-]+)\][ \t]*")
 _CAPTION = re.compile(r"[\s*_]*(?:圖|Figure|Fig\.?)\s*\d", re.IGNORECASE)  # "圖 1.7：…", "Figure 1.7 …"
 _CAPTION_NUMBER = re.compile(r"[\s*_]*(?:圖|Figure|Fig\.?)\s*(\d+(?:\s*[.\-–—−]\s*\d+)*)", re.IGNORECASE)
 PLAN_VERSION = 2  # 1: only the last block of a page can be an unfinished paragraph; 2: figures, captions and footnotes below it are skipped
-IMAGES_VERSION = 7  # 1: raster pictures only; 2: + vector figures found through their captions (PNG); 3: vector figures as SVG, + text inside figures; 4: + narrow tall vector figures; 5: figure blocks moved in front of bold captions ("*圖 3.2*"); 6: figures made of hairlines (arrows, dimension lines); 7: running heads no longer drawn into figures, small pseudocode boxes belong to the figure
+IMAGES_VERSION = 9  # 1: raster pictures only; 2: + vector figures found through their captions (PNG); 3: vector figures as SVG, + text inside figures; 4: + narrow tall vector figures; 5: figure blocks moved in front of bold captions ("*圖 3.2*"); 6: figures made of hairlines (arrows, dimension lines); 7: running heads no longer drawn into figures, small pseudocode boxes belong to the figure; 8: + page-sized diagrams without a "Figure N" caption (family trees, timelines); 9: small pictures and symbols kept (only dots, rules and inline symbols are left out), a repeated picture only counts as decoration when it comes back in the same place, vector drawings recognised by how they are drawn (curves, slanted lines) with or without a caption
 
 
 def insert_image_blocks(text: str, names: list[str], anchors: dict[str, str] | None = None) -> str:
@@ -85,6 +91,107 @@ def insert_image_blocks(text: str, names: list[str], anchors: dict[str, str] | N
             at = next((i for i, b in enumerate(blocks) if _CAPTION.match(b)), len(blocks))
         blocks.insert(at, f"image::images/{name}[圖片]")
     return "\n\n".join(blocks)
+
+
+def _heading_like(o: dict) -> bool:
+    """A source paragraph that is a heading: marked as one, or short and bold, or a short numbered line ("5.2 Workshops")."""
+    text = o["text"].strip()
+    return bool(o.get("heading")) or (len(text) <= 80 and (bool(o.get("bold")) or bool(re.match(r"\d+(\.\d+)*\s+\S", text))))
+
+
+def place_hints(own: list[dict], y0: float, y1: float) -> tuple[float, bool, bool]:
+    """Where a figure spanning y0..y1 sits among the text of its page, for `insert_image_at`: (the share of the page's text
+    that lies above it, whether the text right below it is a heading, whether the text right above it is one).
+
+    The share counts characters, not paragraphs: the source breaks a paragraph into several blocks and the translation
+    makes a list one block, but the amount of text above the figure is about the same on both sides."""
+    texts = [o for o in own if not o.get("image")]
+    above = [o for o in texts if o.get("y1", 0) <= y0 + 5]
+    below = [o for o in texts if o.get("y0", 0) >= y1 - 5]  # (a block lying beside the figure is neither)
+    a, b = sum(len(o["text"]) for o in above), sum(len(o["text"]) for o in below)
+    nxt = min(below, key=lambda o: o.get("y0", 0)) if below else None
+    prev = max(above, key=lambda o: o.get("y1", 0)) if above else None
+    return (a / (a + b) if a + b else 1.0), bool(nxt and _heading_like(nxt)), bool(prev and _heading_like(prev))
+
+
+def insert_image_at(text: str, name: str, ratio: float, number: str = "", before_heading: bool = False, after_heading: bool = False) -> str:
+    """Put the image block of a figure at its place in a translation (a figure marked by hand, or one found later).
+
+    Before the caption carrying the figure's number when there is one. Else the block boundary where the share of the
+    translation's text above it is closest to `ratio` (the share of the source's text above the figure); when the source
+    text right below the figure is a heading, only boundaries before a heading count (right after one when the text above
+    is a heading), because a heading tells where in the translation the figure belongs better than a proportion does."""
+    if f"images/{name}[" in text:
+        return text
+    blocks = split_blocks(text) if text.strip() else []
+    at = None
+    if number:
+        at = next((i for i, b in enumerate(blocks) if (m := _CAPTION_NUMBER.match(b)) and normalize_caption_number(m.group(1)) == number), None)
+    if at is None:
+        total = max(sum(len(b) for b in blocks), 1)
+        cum = [0]
+        for b in blocks:
+            cum.append(cum[-1] + len(b))
+        cands = [i for i in range(len(blocks) + 1) if not (0 < i < len(blocks) and blocks[i].startswith(LEGEND_TITLE))]  # not between a figure and its text table
+        is_head = lambda b: b.lstrip().startswith("=")  # noqa: E731
+        if before_heading:
+            cands = [i for i in cands if i < len(blocks) and is_head(blocks[i])] or cands
+        elif after_heading:
+            cands = [i for i in cands if i > 0 and is_head(blocks[i - 1])] or cands
+        at = min(cands, key=lambda i: abs(cum[i] / total - ratio))
+    blocks.insert(at, f"image::images/{name}[圖片]")
+    return "\n\n".join(blocks)
+
+
+def remove_image_blocks(text: str, name: str) -> str:
+    """Take a figure's image block out of a translation, together with its text table (directly after it or after its caption)."""
+    blocks = split_blocks(text) if text.strip() else []
+    i = next((k for k, b in enumerate(blocks) if b.startswith(f"image::images/{name}[")), None)
+    if i is None:
+        return text
+    del blocks[i]
+    after = blocks[i:i + 2]
+    if after and after[0].startswith(LEGEND_TITLE):
+        del blocks[i]
+    elif len(after) == 2 and _CAPTION_NUMBER.match(after[0]) and after[1].startswith(LEGEND_TITLE):
+        del blocks[i + 1]
+    return "\n\n".join(blocks)
+
+
+def move_image_block(text: str, name: str, delta: int) -> tuple[str, bool]:
+    """Move a figure's image block `delta` blocks (-1 = up, +1 = down) in a translation; returns (text, whether it moved).
+
+    The figure's text table, when it follows the image directly, goes along; a table that follows a caption stays with its
+    caption. Another figure's block or a whole list counts as one block."""
+    groups: list[list[str]] = []
+    for b in split_blocks(text) if text.strip() else []:
+        if b.startswith(LEGEND_TITLE) and groups:
+            groups[-1].append(b)  # a text table belongs to the block before it
+        else:
+            groups.append([b])
+    i = next((k for k, g in enumerate(groups) if g[0].startswith(f"image::images/{name}[")), None)
+    if i is None:
+        raise ValueError("找不到這張圖")
+    j = i + (1 if delta > 0 else -1)
+    if not 0 <= j < len(groups):
+        return text, False
+    groups[i], groups[j] = groups[j], groups[i]
+    return "\n\n".join(b for g in groups for b in g), True
+
+
+MANUAL_MIN_SIDE = 10.0  # pt: a hand-drawn box smaller than this is a slip of the mouse
+
+
+def _span_overlap(a0: float, a1: float, b0: float, b1: float) -> float:
+    """How much of the shorter of two vertical spans lies in the other (0..1)."""
+    return max(0.0, min(a1, b1) - max(a0, b0)) / max(min(a1 - a0, b1 - b0), 1e-6)
+
+
+def _rect_overlap(a: list[float], b: list[float]) -> float:
+    """Share of the smaller of two rectangles (x0, y0, x1, y1) covered by the other (0..1)."""
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    area = lambda r: max((r[2] - r[0]) * (r[3] - r[1]), 1e-6)  # noqa: E731
+    return max(0.0, w) * max(0.0, h) / min(area(a), area(b))
 
 
 _LABEL_BLOCK = re.compile(r"\[圖中文字\].*?\[/圖中文字\]", re.S)
@@ -208,7 +315,7 @@ def edit_edge_paragraph(text: str, last: bool, replacement: str) -> tuple[str, b
     i = -1 if last else 0
     if not blocks or blocks[i].lstrip().startswith(_NOT_PROSE):
         return text, False
-    new = adoc.fix_title_levels(replacement.strip())
+    new = adoc.tidy(replacement.strip())
     if new:
         blocks[i] = new
     else:
@@ -235,14 +342,16 @@ class Project:
         proj = cls(root, project_id)
         proj.dir.mkdir(parents=True, exist_ok=True)
         proj.pdf_path.write_bytes(pdf_bytes)
+        skipped: dict = {}
         proj.state = {
             "version": 1,
             "images_version": IMAGES_VERSION,
             "plan_version": PLAN_VERSION,
             "source_name": source_name,
-            "pages": plan_pages(extract_pages(proj.pdf_path, proj.dir / "images")),
+            "pages": plan_pages(extract_pages(proj.pdf_path, proj.dir / "images", skipped)),
             "glossary": [],
         }
+        proj.state["skipped_images"] = skipped
         proj.save()
         return proj
 
@@ -255,8 +364,8 @@ class Project:
             if p["status"] == "running":
                 p["status"] = "pending"
             for key in ("translation", "carry_translation"):  # a chapter title the model wrote as "= …"
-                if p.get(key) and adoc.fix_title_levels(p[key]) != p[key]:
-                    p[key], fixed = adoc.fix_title_levels(p[key]), True
+                if p.get(key) and adoc.tidy(p[key]) != p[key]:  # (also a formula whose `]` was not escaped)
+                    p[key], fixed = adoc.tidy(p[key]), True
         if fixed:
             proj.save()
         return proj
@@ -288,19 +397,24 @@ class Project:
         plan and are replaced (the glossary is kept)."""
         with self.lock:
             try:
-                fresh = plan_pages(extract_pages(self.pdf_path, self.dir / "images"))
+                skipped: dict = {}
+                fresh = plan_pages(extract_pages(self.pdf_path, self.dir / "images", skipped))
             except Exception as e:  # noqa: BLE001 - keep working with the old plan
                 print(f"cannot re-plan {self.id}: {type(e).__name__}: {e}", file=sys.stderr)
                 return False
             if len(fresh) != len(self.pages):
                 return False
-            for page, new in zip(self.pages, fresh):
+            for i, (page, new) in enumerate(zip(self.pages, fresh), 1):
+                marked = [o for o in page["own"] if o.get("manual")]  # figures marked by hand survive a new plan
                 for key in ("own", "images", "carry_in", "carry_origin"):
                     page[key] = new[key]
                 page["carry_translation"] = None
                 page["carry_edited"] = False
+                if marked:
+                    self._reapply_manual(page, i, marked)
             self.state["plan_version"] = PLAN_VERSION
             self.state["images_version"] = IMAGES_VERSION
+            self.state["skipped_images"] = skipped
             self.save()
             return True
 
@@ -318,16 +432,18 @@ class Project:
             if self.running or not self.legacy:
                 return 0
             try:
-                fresh = extract_pages(self.pdf_path, self.dir / "images")
+                skipped: dict = {}
+                fresh = extract_pages(self.pdf_path, self.dir / "images", skipped)
             except Exception as e:  # noqa: BLE001 - the project still works without pictures
                 print(f"cannot extract the pictures of {self.id}: {type(e).__name__}: {e}", file=sys.stderr)
                 return 0
             changed = 0
             stem = lambda n: n.rsplit(".", 1)[0]  # noqa: E731
             for page, paras in zip(self.pages, fresh):
-                pics = [p for p in paras if p.image]
-                have = {stem(n): n for n in page.get("images", [])}
                 own = page["own"]
+                marked = [o for o in own if o.get("manual")]  # figures marked by hand stay; what the extraction finds there is the same figure
+                pics = [p for p in paras if p.image and not any(_span_overlap(p.y0, p.y1, m["y0"], m["y1"]) > 0.5 for m in marked)]
+                have = {stem(n): n for n in page.get("images", [])}
                 new: list = []
                 for pic in pics:
                     old = have.get(stem(pic.image))
@@ -351,17 +467,140 @@ class Project:
                     ]
                     at = next((k for k, o in enumerate(own) if o.get("y0", 0) > pic.y0 + 2), len(own))
                     own.insert(at, pic.to_dict())
-                if new and page["translation"]:
-                    page["translation"] = insert_image_blocks(
-                        page["translation"], [p.image for p in new], {p.image: p.caption for p in new}
-                    )
+                    if page["translation"]:  # before its caption, else where its place among the page paragraphs says
+                        ratio, before, after = place_hints(own, pic.y0, pic.y1)
+                        page["translation"] = insert_image_at(
+                            page["translation"], pic.image, ratio, normalize_caption_number(pic.caption), before, after
+                        )
                 if page["translation"]:
                     page["translation"] = relocate_images(page["translation"], {p.image: p.caption for p in pics if p.caption})
-                page["images"] = [p.image for p in pics]
+                page["images"] = [p.image for p in pics] + [m["image"] for m in marked]
                 changed += len(new)
             self.state["images_version"] = IMAGES_VERSION
+            self.state["skipped_images"] = skipped
             self.save()
             return changed
+
+    # ---- figures marked by hand --------------------------------------
+    def _hide_inside(self, own: list[dict], raw: list[dict], region: pymupdf.Rect) -> list[dict]:
+        """Take the text blocks lying inside `region` out of `own` (they are part of the figure; a caption stays text). Returns the removed paragraphs, so deleting the figure can bring them back."""
+        t = 3.0
+        inside = {
+            (b["text"], round(b["y0"], 0)) for b in raw
+            if b["x0"] >= region.x0 - t and b["x1"] <= region.x1 + t and b["y0"] >= region.y0 - t and b["y1"] <= region.y1 + t
+            and not caption_number(b["text"])
+        }
+        hidden = [o for o in own if not o.get("image") and (o["text"], round(o.get("y0", 0), 0)) in inside]
+        own[:] = [o for o in own if not any(o is h for h in hidden)]
+        return hidden
+
+    def _insert_figure(self, page: dict, entry: dict) -> None:
+        """Put a figure paragraph into `own` (by its top edge, like a picture found by the extraction) and into `images`."""
+        own = page["own"]
+        own.insert(next((k for k, o in enumerate(own) if o.get("y0", 0) > entry["y0"] + 2), len(own)), entry)
+        if entry["image"] not in page.setdefault("images", []):
+            page["images"].append(entry["image"])
+
+    def _drop_figure(self, page: dict, entry: dict, restore: bool = True) -> None:
+        """Remove a figure paragraph (a hand-marked one gives back the text it had hidden), its image block and its file."""
+        page["own"][:] = [o for o in page["own"] if o is not entry]
+        if restore:
+            for h in entry.get("hidden", []):
+                page["own"].insert(next((k for k, o in enumerate(page["own"]) if o.get("y0", 0) > h.get("y0", 0)), len(page["own"])), h)
+        page["images"] = [n for n in page.get("images", []) if n != entry["image"]]
+        if page.get("translation"):
+            page["translation"] = remove_image_blocks(page["translation"], entry["image"])
+        (self.dir / "images" / entry["image"]).unlink(missing_ok=True)
+
+    def _reapply_manual(self, page: dict, n: int, entries: list[dict]) -> None:
+        """Put hand-marked figures back into a page whose `own` was just made again (a new plan or a new picture extraction)."""
+        with pymupdf.open(self.pdf_path) as doc:
+            raw = _raw_page(doc[n - 1])
+        for e in entries:
+            region = pymupdf.Rect(e["rect"])
+            for o in list(page["own"]):  # the extraction may have found the same figure itself
+                if o.get("image") and not o.get("manual") and _span_overlap(o["y0"], o["y1"], region.y0, region.y1) > 0.5:
+                    self._drop_figure(page, o)
+            e["hidden"] = self._hide_inside(page["own"], raw, region)
+            self._insert_figure(page, e)
+
+    def add_manual_figure(self, n: int, frac: list[float]) -> dict:
+        """Save the part of page `n` the user framed (`frac`: x0, y0, x1, y1 as shares of the page, 0..1, top left origin) as a
+        picture and make it part of the page: its source gets the picture (the text inside goes into it), a translated page
+        gets the image block at the matching place. A picture the box covers is replaced. Returns the new figure paragraph."""
+        with self.lock:
+            if self.running:
+                raise ValueError("翻譯進行中，請稍後再標圖")
+            if not (isinstance(frac, list) and len(frac) == 4 and all(isinstance(v, (int, float)) and v == v for v in frac)):
+                raise ValueError("框選範圍格式不正確")
+            page = self.pages[n - 1]
+            with pymupdf.open(self.pdf_path) as doc:
+                pg = doc[n - 1]
+                w, h = pg.rect.width, pg.rect.height
+                fx0, fx1 = sorted(min(1.0, max(0.0, float(v))) for v in (frac[0], frac[2]))
+                fy0, fy1 = sorted(min(1.0, max(0.0, float(v))) for v in (frac[1], frac[3]))
+                region = pymupdf.Rect(fx0 * w, fy0 * h, fx1 * w, fy1 * h)
+                if min(region.width, region.height) < MANUAL_MIN_SIDE:
+                    raise ValueError("框選的範圍太小")
+                raw = _raw_page(pg)
+                images_dir = self.dir / "images"
+                k = 1
+                while any(images_dir.glob(f"p{n:03d}-m{k}.*")) or f"p{n:03d}-m{k}." in " ".join(page.get("images", [])):
+                    k += 1
+                stem = f"p{n:03d}-m{k}"
+                name = save_region(doc, pg, region, images_dir, stem)
+            if name is None:
+                raise ValueError("無法擷取這個範圍")
+            rect = [region.x0, region.y0, region.x1, region.y1]
+            for o in list(page["own"]):  # a figure the box covers is replaced by this one
+                if not o.get("image"):
+                    continue
+                if (_rect_overlap(o["rect"], rect) if o.get("rect") else _span_overlap(o["y0"], o["y1"], region.y0, region.y1)) > (0.3 if o.get("rect") else 0.5):
+                    self._drop_figure(page, o)
+            sizes = [(round(o.get("size", 0), 1), min(len(o["text"]), 400)) for o in page["own"] if not o.get("image") and o.get("size")]
+            body = statistics.median([s for s, c in sizes for _ in range(c)]) if sizes else 0.0
+            hidden = self._hide_inside(page["own"], raw, region)
+            above = [o for o in page["own"] if not o.get("image") and o.get("y0", 0) <= region.y0 + 2]
+            below = [o for o in page["own"] if not o.get("image") and o.get("y0", 0) > region.y0 + 2]
+            close = [o for o in below + above[::-1] if abs(o.get("y0", 0) - region.y1) < 60 or abs(region.y0 - o.get("y1", 0)) < 60]
+            number = next((c for o in close if (c := caption_number(o["text"]))), "")  # the caption right below / above, if any
+            entry = Paragraph(
+                text=IMAGE_MARK.format(name), y0=region.y0, y1=region.y1, image=name, caption=number,
+                labels=figure_labels(raw, region),
+            ).to_dict()
+            entry.update({"manual": True, "rect": rect, "frac": [fx0, fy0, fx1, fy1], "hidden": hidden})
+            self._insert_figure(page, entry)
+            if page.get("translation"):
+                ratio, before, after = place_hints(page["own"], region.y0, region.y1)
+                page["translation"] = insert_image_at(page["translation"], name, ratio, normalize_caption_number(number), before, after)
+            self.save()
+            return entry
+
+    def move_figure(self, n: int, name: str, delta: int) -> bool:
+        """Move a figure up or down by one block in page `n`'s translation. The page counts as edited (a retranslation puts
+        the figure back where the model places it). Returns whether it moved (False at the first / last place)."""
+        with self.lock:
+            if self.running:
+                raise ValueError("翻譯進行中，請稍後再移動圖")
+            page = self.pages[n - 1]
+            text, moved = move_image_block(page["translation"], name, delta)
+            if moved:
+                page["translation"] = text
+                page["edited"] = True
+                self.save()
+            return moved
+
+    def remove_manual_figure(self, n: int, name: str) -> None:
+        """Delete a hand-marked figure of page `n`: its picture and image block go, the text it hid comes back."""
+        with self.lock:
+            if self.running:
+                raise ValueError("翻譯進行中，請稍後再刪除圖")
+            page = self.pages[n - 1]
+            entry = next((o for o in page["own"] if o.get("manual") and o.get("image") == name), None)
+            if entry is None:
+                raise ValueError("找不到這張圖")
+            self._drop_figure(page, entry)
+            self.save()
 
     def todo(self, which: str | list[int] = "pending") -> list[int]:
         """Pages to translate: 'pending' (not done), 'stale', 'all', or explicit list."""
@@ -380,12 +619,14 @@ class Project:
             "running": self.running,
             "version": self.version,
             "images": sum(len(p.get("images", [])) for p in self.pages),
+            "skipped": dict(self.state.get("skipped_images") or {}),
             "pages": [
                 {
                     "n": p["n"],
                     "status": p["status"],
                     "error": p["error"],
                     "edited": bool(p.get("edited") or p.get("carry_edited")),
+                    "manual": [{"name": o["image"], "frac": o["frac"]} for o in p["own"] if o.get("manual")],
                 }
                 for p in self.pages
             ],
@@ -431,13 +672,13 @@ class Project:
                 nxt["translation"], adjusted = edit_edge_paragraph(nxt["translation"], False, res.next_first_paragraph)
             anchors = {o["image"]: o.get("caption", "") for o in page["own"] if o.get("image")}
             legends = {ft["image"]: ft["items"] for ft in getattr(res, "figure_texts", [])}
-            page["translation"] = adoc.fix_title_levels(place_images(res.page_translation, page.get("images", []), anchors, legends))
-            page["carry_translation"] = adoc.fix_title_levels(res.carry_translation) if page["carry_in"] and res.carry_translation else None
+            page["translation"] = adoc.tidy(place_images(res.page_translation, page.get("images", []), anchors, legends))
+            page["carry_translation"] = adoc.tidy(res.carry_translation) if page["carry_in"] and res.carry_translation else None
             page["edited"] = page["carry_edited"] = False  # machine output replaces manual edits
             page["status"] = "done"
             added = glossary.merge_terms(self.state["glossary"], res.new_terms, n)
             if added:  # pages translated without these terms may have used other names for them
-                for q in glossary.affected_pages(self.pages, {glossary._key(t["source"]) for t in added}):
+                for q in glossary.inconsistent_pages(self.pages, added):
                     if q != n and self.pages[q - 1]["status"] == "done":
                         self.pages[q - 1]["status"] = "stale"
             self.save()
@@ -495,6 +736,7 @@ class Project:
         """Replace page n's AsciiDoc (including its `// @span` carried paragraphs) with the user's text."""
         with self.lock:
             translation, carried = adoc.parse_block(n, text)
+            translation, carried = adoc.tidy(translation), {k: adoc.tidy(v) for k, v in carried.items()}
             page = self.pages[n - 1]
             page["translation"] = translation
             page["edited"] = True

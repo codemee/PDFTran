@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from pdftran import export
 from pdftran.carry import is_incomplete
 from pdftran.extract import Paragraph, extract_pages
-from pdftran.pipeline import IMAGES_VERSION, Project, place_images, plan_pages
+from pdftran.pipeline import IMAGES_VERSION, Project, page_source_text, place_images, plan_pages
 from pdftran.server import create_app
 from pdftran.translate import TranslationResult
 
@@ -24,7 +24,7 @@ def _picture(w=300, h=200, seed=0):
 
 @pytest.fixture()
 def pdf_with_images(tmp_path):
-    """Page 1: text, a real figure, its caption. Page 2: text, a tiny icon, a page-sized background. Page 3: text."""
+    """Page 1: text, a real figure, its caption. Page 2: text, a tiny dot, a page-sized background. Page 3: text."""
     doc = pymupdf.open()
     p1 = doc.new_page(width=420, height=595)
     p1.insert_text((50, 100), "Chapter One", fontsize=22)
@@ -34,7 +34,7 @@ def pdf_with_images(tmp_path):
     p1.insert_textbox(pymupdf.Rect(50, 410, 370, 450), "Figure 1.1 A sample figure.", fontsize=10)
     p2 = doc.new_page(width=420, height=595)
     p2.insert_image(p2.rect, stream=_picture(seed=1), overlay=False, keep_proportion=False)  # background: covers the page
-    p2.insert_image(pymupdf.Rect(60, 100, 80, 120), stream=_picture(20, 20, 2))   # icon: too small
+    p2.insert_image(pymupdf.Rect(60, 100, 66, 106), stream=_picture(20, 20, 2))   # a dot: too small
     p2.insert_textbox(pymupdf.Rect(50, 150, 370, 250), "Second page text that is long enough to count. It ends here.", fontsize=11)
     p3 = doc.new_page(width=420, height=595)
     p3.insert_textbox(pymupdf.Rect(50, 100, 370, 200), "Third page text. It ends here.", fontsize=11)
@@ -51,7 +51,7 @@ def test_extracts_real_figures_only_in_reading_order(pdf_with_images, tmp_path):
     assert fig.image == "p001-1.png" and fig.text == "[IMG:p001-1.png]"
     assert not any("0.000250" in p.text for p in pages[0])   # labels inside a figure are not separate paragraphs
     assert (tmp_path / "images" / "p001-1.png").stat().st_size > 100
-    assert not any(p.image for p in pages[1]) and not any(p.image for p in pages[2])   # icon and background skipped
+    assert not any(p.image for p in pages[1]) and not any(p.image for p in pages[2])   # dot and background skipped
     assert [f.name for f in (tmp_path / "images").iterdir()] == ["p001-1.png"]
 
 
@@ -534,3 +534,371 @@ def test_running_head_stays_out_of_the_figure_and_small_pseudocode_goes_in(tmp_p
     texts = [q.text for q in pages[0] if not q.image]
     assert not any("generateRoundKeys" in t for t in texts)                          # the pseudocode box is part of the figure
 
+
+
+# ---------------------------------------------------------------- diagrams without a "Figure N" caption
+@pytest.fixture()
+def pdf_with_uncaptioned_diagram(tmp_path):
+    """Page 1: a family-tree diagram (slanted lines, many short labels, a plain caption). Page 2: a grid table with many short
+    cells (horizontal / vertical rules only). Page 3: a boxed area with running text."""
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=420, height=595)
+    p1.insert_text((50, 40), "Family of systems", fontsize=14)
+    prev = pymupdf.Point(200, 90)
+    for k in range(12):                                  # one connected tree: a slanted branch to every node
+        node = pymupdf.Point(70 + (k % 3) * 120, 110 + k * 30)
+        p1.draw_line(prev, node, color=(0, 0, 0))
+        p1.draw_line(pymupdf.Point(200, 90), node, color=(0, 0, 0))
+        p1.insert_text((node.x + 4, node.y + 4), f"Node{k}", fontsize=8)   # one label per line, so each is its own block
+        prev = node
+    p1.insert_textbox(pymupdf.Rect(50, 500, 370, 530), "Major steps of the family", fontsize=10)
+    p2 = doc.new_page(width=420, height=595)
+    for r in range(11):
+        p2.draw_line(pymupdf.Point(50, 100 + r * 40), pymupdf.Point(370, 100 + r * 40), color=(0, 0, 0))
+    for c in range(5):
+        p2.draw_line(pymupdf.Point(50 + c * 80, 100), pymupdf.Point(50 + c * 80, 500), color=(0, 0, 0))
+    for r in range(10):
+        for c in range(4):
+            p2.insert_text((56 + c * 80, 125 + r * 40), f"c{r}{c}", fontsize=9)
+    p3 = doc.new_page(width=420, height=595)
+    p3.draw_rect(pymupdf.Rect(40, 60, 380, 540), color=(0.5, 0.5, 0.5))
+    for k in range(12):
+        p3.draw_line(pymupdf.Point(60, 80 + k * 30), pymupdf.Point(340, 100 + k * 30), color=(0.7, 0.7, 0.7))
+        p3.insert_text((70, 90 + k * 30), f"item{k}", fontsize=8)
+    p3.insert_textbox(pymupdf.Rect(60, 450, 360, 530), "Long running text inside the box that is certainly prose and not a label. " * 3, fontsize=10)
+    p4 = doc.new_page(width=420, height=595)                 # a reproduced document page: big frame, slanted lines, small long passages
+    p4.draw_rect(pymupdf.Rect(40, 60, 380, 540), color=(0.5, 0.5, 0.5))
+    for k in range(12):
+        p4.draw_line(pymupdf.Point(60, 80 + k * 10), pymupdf.Point(100, 100 + k * 10), color=(0.7, 0.7, 0.7))
+        p4.insert_text((120, 90 + k * 30), f"tag{k}", fontsize=8)
+    for y in (400, 460):
+        p4.insert_textbox(pymupdf.Rect(60, y, 360, y + 50), "A small-print passage of the reproduced document that is clearly running text. " * 2, fontsize=6)
+    path = tmp_path / "diagram.pdf"
+    doc.save(path)
+    return path
+
+
+def test_diagram_without_a_caption_number_is_a_figure(pdf_with_uncaptioned_diagram, tmp_path):
+    pages = extract_pages(pdf_with_uncaptioned_diagram, tmp_path / "images")
+    pics = [p for p in pages[0] if p.image]
+    assert [p.image for p in pics] == ["p001-v1.svg"]
+    assert not any(p.text.startswith("Node") for p in pages[0])                    # its labels are not separate paragraphs
+    assert any("Major steps" in p.text for p in pages[0])                          # the caption stays text
+    assert not any(p.image for p in pages[1])                                      # a table: only horizontal / vertical rules
+    assert any(p.text.startswith("Long running text") for p in pages[2])           # running text inside the frame stays text, whatever is drawn there
+    assert sum(p.text.startswith("A small-print passage") for p in pages[3]) == 2    # small-print passages are text, not swallowed by the drawing
+
+
+def test_images_version_covers_uncaptioned_diagrams():
+    assert IMAGES_VERSION >= 8
+
+
+# ---------------------------------------------------------------- figures marked by hand
+@pytest.fixture()
+def manual_project(tmp_path):
+    """Page 1: a paragraph, a drawing with two labels, "Figure 1.1" caption (found by the extraction), a last paragraph.
+    Page 2: the same without the caption: the extraction finds nothing there."""
+    doc = pymupdf.open()
+    for captioned in (True, False):
+        p = doc.new_page(width=420, height=595)
+        p.insert_textbox(pymupdf.Rect(50, 60, 370, 110), "First paragraph of the page. It ends here.", fontsize=11)
+        p.draw_rect(pymupdf.Rect(120, 160, 300, 260), color=(0.2, 0.3, 0.7), fill=(0.85, 0.9, 1))
+        p.draw_circle(pymupdf.Point(170, 210), 25, color=(0, 0, 0))
+        p.insert_text((130, 180), "Alpha", fontsize=9)
+        p.insert_text((220, 240), "Beta", fontsize=9)
+        if captioned:
+            p.insert_textbox(pymupdf.Rect(50, 290, 370, 320), "Figure 1.1 The picture", fontsize=10)
+        p.insert_textbox(pymupdf.Rect(50, 340, 370, 400), "Last paragraph of the page. It ends here.", fontsize=11)
+    pdf = tmp_path / "m.pdf"
+    doc.save(pdf)
+    return Project.create(tmp_path / "data" / "projects", "m", pdf.read_bytes(), "m")
+
+
+FRAME = [100 / 420, 150 / 595, 320 / 420, 270 / 595]  # the drawing with its labels, as shares of the page
+
+
+def _translated(proj, n, text):
+    proj.pages[n - 1]["translation"] = text
+    proj.pages[n - 1]["status"] = "done"
+
+
+def test_manual_figure_goes_into_source_and_translation(manual_project):
+    proj = manual_project
+    _translated(proj, 2, "第一段。\n\n最後一段。")
+    assert proj.pages[1]["images"] == []
+    entry = proj.add_manual_figure(2, FRAME)
+    page = proj.pages[1]
+    assert entry["image"] == "p002-m1.svg" and (proj.dir / "images" / "p002-m1.svg").is_file()
+    assert [bool(o.get("image")) for o in page["own"]] == [False, True, False]        # between the two paragraphs
+    assert not any(o["text"] in ("Alpha", "Beta") for o in page["own"])               # its labels are part of the picture now
+    assert entry["labels"] == ["Alpha", "Beta"] and page["images"] == ["p002-m1.svg"]
+    assert page["translation"] == "第一段。\n\nimage::images/p002-m1.svg[圖片]\n\n最後一段。"
+    assert "[IMG:p002-m1.svg]" in page_source_text(page)
+    assert proj.summary()["pages"][1]["manual"] == [{"name": "p002-m1.svg", "frac": entry["frac"]}]
+    assert "image::images/p002-m1.svg" in (proj.dir / "m.adoc").read_text(encoding="utf-8")
+
+
+def test_manual_figure_on_an_untranslated_page_only_changes_the_source(manual_project):
+    manual_project.add_manual_figure(2, FRAME)
+    assert manual_project.pages[1]["translation"] == "" and manual_project.pages[1]["images"] == ["p002-m1.svg"]
+
+
+def test_manual_figure_goes_before_its_caption(manual_project):
+    proj = manual_project
+    auto = next(o for o in proj.pages[0]["own"] if o.get("image"))
+    assert auto["caption"] == "1.1" and not auto.get("manual")
+    _translated(proj, 1, "第一段。\n\nimage::images/p001-v1.svg[圖片]\n\n圖 1.1 這張圖\n\n最後一段。")
+    proj.add_manual_figure(1, FRAME)
+    page = proj.pages[0]
+    assert [o["image"] for o in page["own"] if o.get("image")] == ["p001-m1.svg"]       # the covered picture is replaced
+    assert page["images"] == ["p001-m1.svg"] and not (proj.dir / "images" / "p001-v1.svg").exists()
+    assert page["translation"] == "第一段。\n\nimage::images/p001-m1.svg[圖片]\n\n圖 1.1 這張圖\n\n最後一段。"
+    assert page["own"][[i for i, o in enumerate(page["own"]) if o.get("image")][0] + 1]["text"].startswith("Figure 1.1")  # the caption stays text
+
+
+def test_a_second_box_over_a_manual_figure_replaces_it(manual_project):
+    proj = manual_project
+    proj.add_manual_figure(2, FRAME)
+    proj.add_manual_figure(2, [110 / 420, 155 / 595, 310 / 420, 265 / 595])
+    page = proj.pages[1]
+    assert [o["image"] for o in page["own"] if o.get("image")] == ["p002-m2.svg"] and page["images"] == ["p002-m2.svg"]
+    assert not (proj.dir / "images" / "p002-m1.svg").exists()
+    assert sum(not o.get("image") for o in page["own"]) == 2                         # the labels were restored and hidden again once
+
+
+def test_removing_a_manual_figure_brings_the_text_back(manual_project):
+    proj = manual_project
+    before = [o["text"] for o in proj.pages[1]["own"]]
+    _translated(proj, 2, "第一段。\n\n最後一段。")
+    proj.add_manual_figure(2, FRAME)
+    proj.remove_manual_figure(2, "p002-m1.svg")
+    page = proj.pages[1]
+    assert [o["text"] for o in page["own"]] == before and page["images"] == []
+    assert page["translation"] == "第一段。\n\n最後一段。" and not (proj.dir / "images" / "p002-m1.svg").exists()
+    with pytest.raises(ValueError):
+        proj.remove_manual_figure(2, "p002-m1.svg")
+
+
+def test_manual_figure_rejects_bad_boxes_and_a_running_translation(manual_project):
+    proj = manual_project
+    with pytest.raises(ValueError):
+        proj.add_manual_figure(2, [0.1, 0.1, 0.1005, 0.1005])        # a slip of the mouse
+    with pytest.raises(ValueError):
+        proj.add_manual_figure(2, [0.1, "x", 0.5, 0.5])
+    proj.running = True
+    with pytest.raises(ValueError, match="翻譯進行中"):
+        proj.add_manual_figure(2, FRAME)
+    assert proj.pages[1]["images"] == []
+
+
+def test_manual_figures_survive_a_new_plan_and_a_new_extraction(manual_project):
+    proj = manual_project
+    proj.add_manual_figure(2, FRAME)
+    proj.state["images_version"] = 1                                   # an old extraction: the pictures are made again
+    proj.upgrade_images()
+    assert proj.pages[1]["images"] == ["p002-m1.svg"] and any(o.get("manual") for o in proj.pages[1]["own"])
+    assert proj.replan()
+    page = proj.pages[1]
+    assert [o["image"] for o in page["own"] if o.get("image")] == ["p002-m1.svg"] and page["images"] == ["p002-m1.svg"]
+    assert not any(o["text"] in ("Alpha", "Beta") for o in page["own"])
+
+
+def test_manual_figure_api(manual_project, tmp_path):
+    client = TestClient(create_app(tmp_path / "data"))
+    r = client.post("/api/projects/m/pages/2/figures", json={"rect": FRAME})
+    assert r.status_code == 200 and r.json() == {"name": "p002-m1.svg", "translated": False}
+    assert client.get("/api/projects/m").json()["pages"][1]["manual"][0]["name"] == "p002-m1.svg"
+    assert client.get("/api/projects/m/images/p002-m1.svg").status_code == 200
+    assert client.post("/api/projects/m/pages/2/figures", json={"rect": [0, 0, 0.001, 0.001]}).status_code == 400
+    assert client.post("/api/projects/m/pages/9/figures", json={"rect": FRAME}).status_code == 404
+    assert client.delete("/api/projects/m/pages/2/figures/p002-m1.svg").status_code == 200
+    assert client.delete("/api/projects/m/pages/2/figures/p002-m1.svg").status_code == 404
+
+
+# ---------------------------------------------------------------- small and repeated pictures, drawings without a caption
+@pytest.fixture()
+def pdf_with_small_pictures(tmp_path):
+    """Page 1: a sentence with a symbol inside its line, a 30 pt symbol of its own, a 6 pt dot, a logo. Pages 2-4: the same logo
+    in the same place (decoration)."""
+    logo = _picture(40, 40, 3)
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=420, height=595)
+    p1.insert_textbox(pymupdf.Rect(50, 60, 370, 110), "A paragraph with a small symbol inside the line, which goes on for a while. It ends here.", fontsize=11)
+    p1.insert_image(pymupdf.Rect(200, 64, 214, 76), stream=_picture(14, 12, 1))     # inside the line of text
+    p1.insert_image(pymupdf.Rect(60, 150, 90, 180), stream=_picture(30, 30, 2))     # a symbol standing alone
+    p1.insert_image(pymupdf.Rect(60, 200, 66, 206), stream=_picture(6, 6, 4))       # a dot
+    p1.insert_image(pymupdf.Rect(200, 300, 240, 340), stream=logo)                  # the logo, but not where it is on the other pages
+    p1.insert_textbox(pymupdf.Rect(50, 400, 370, 450), "Closing paragraph of the page. It ends here.", fontsize=11)
+    for _ in range(3):
+        p = doc.new_page(width=420, height=595)
+        p.insert_textbox(pymupdf.Rect(50, 100, 370, 150), "Some text on the page. It ends here.", fontsize=11)
+        p.insert_image(pymupdf.Rect(300, 500, 340, 540), stream=logo)               # the same place every time
+    path = tmp_path / "small.pdf"
+    doc.save(path)
+    return path
+
+
+def test_small_symbols_are_kept_and_only_dots_inline_symbols_and_decorations_are_left_out(pdf_with_small_pictures, tmp_path):
+    stats = {}
+    pages = extract_pages(pdf_with_small_pictures, tmp_path / "images", stats)
+    pics = [p for p in pages[0] if p.image]
+    assert sorted(round(p.y0) for p in pics) == [150, 300]       # the 30 pt symbol, and the logo (not in its usual place here)
+    assert stats == {"small": 1, "inline": 1, "repeated": 3}
+    assert not any(p.image for page in pages[1:] for p in page)  # the logo in the same place on pages 2-4 is decoration
+
+
+def test_project_remembers_what_was_left_out(pdf_with_small_pictures, tmp_path):
+    proj = Project.create(tmp_path / "o", "s", pdf_with_small_pictures.read_bytes(), "s")
+    assert proj.summary()["skipped"] == {"small": 1, "inline": 1, "repeated": 3}
+
+
+@pytest.fixture()
+def pdf_with_drawings(tmp_path):
+    """Page 1: a hint box (icon drawn with curves on a grey bar with a label, a grey description box). Page 2: a flow chart without
+    caption. Page 3: a table (rules only). Page 4: running text inside a drawing made of curves."""
+    doc = pymupdf.open()
+    p1 = doc.new_page(width=420, height=595)
+    p1.insert_textbox(pymupdf.Rect(50, 60, 370, 110), "An introduction paragraph that is long enough to be body text. It ends here.", fontsize=11)
+    p1.draw_rect(pymupdf.Rect(40, 200, 380, 240), color=None, fill=(0.5, 0.5, 0.5))
+    for cx in (62, 72, 82):
+        p1.draw_circle(pymupdf.Point(cx, 220), 12, color=(0, 0, 0))                     # the icon: curves
+    p1.insert_text((200, 225), "Hints & Tips", fontsize=12)
+    p1.draw_rect(pymupdf.Rect(40, 250, 380, 300), color=(0.9, 0.9, 0.9), fill=(0.9, 0.9, 0.9))
+    p1.insert_textbox(pymupdf.Rect(46, 254, 374, 298), "These boxes contain interesting tips. This is not what the book is all about, but we cannot help ourselves.", fontsize=10)
+    p1.insert_textbox(pymupdf.Rect(50, 340, 370, 380), "Closing paragraph of the page. It ends here.", fontsize=11)
+    p2 = doc.new_page(width=420, height=595)
+    p2.insert_textbox(pymupdf.Rect(50, 60, 370, 110), "A paragraph above the flow chart. It ends here.", fontsize=11)
+    for y, label in ((150, "Start"), (230, "Process"), (310, "End")):
+        p2.draw_rect(pymupdf.Rect(60, y, 160, y + 30), color=(0, 0, 0))
+        p2.insert_textbox(pymupdf.Rect(62, y + 8, 158, y + 28), label, fontsize=9, align=1)
+    for y in (180, 260):
+        p2.draw_line(pymupdf.Point(100, y), pymupdf.Point(125, y + 50), color=(0, 0, 0))   # slanted connectors
+        p2.draw_line(pymupdf.Point(125, y), pymupdf.Point(100, y + 50), color=(0, 0, 0))
+        p2.draw_bezier(pymupdf.Point(130, y), pymupdf.Point(150, y + 20), pymupdf.Point(170, y + 20), pymupdf.Point(190, y + 50), color=(0, 0, 0))
+        p2.draw_bezier(pymupdf.Point(135, y), pymupdf.Point(155, y + 20), pymupdf.Point(175, y + 20), pymupdf.Point(195, y + 50), color=(0, 0, 0))
+    p3 = doc.new_page(width=420, height=595)
+    for r in range(6):
+        p3.draw_line(pymupdf.Point(50, 100 + r * 30), pymupdf.Point(370, 100 + r * 30), color=(0, 0, 0))
+    for c in range(5):
+        p3.draw_line(pymupdf.Point(50 + c * 80, 100), pymupdf.Point(50 + c * 80, 250), color=(0, 0, 0))
+    p3.insert_text((60, 120), "cell", fontsize=9)
+    p4 = doc.new_page(width=420, height=595)
+    p4.draw_circle(pymupdf.Point(210, 250), 120, color=(0, 0, 0))
+    for k in range(3):
+        p4.draw_bezier(pymupdf.Point(100, 150 + k * 20), pymupdf.Point(150, 130 + k * 20), pymupdf.Point(270, 170 + k * 20), pymupdf.Point(320, 150 + k * 20), color=(0, 0, 0))
+    p4.insert_textbox(pymupdf.Rect(110, 180, 310, 330), "Running text inside the drawing that is certainly prose and not a label. " * 4, fontsize=10)
+    path = tmp_path / "drawings.pdf"
+    doc.save(path)
+    return path
+
+
+def test_a_drawing_made_of_curves_is_a_picture_without_any_caption(pdf_with_drawings, tmp_path):
+    pages = extract_pages(pdf_with_drawings, tmp_path / "images")
+    icon = [p for p in pages[0] if p.image]
+    assert [p.image for p in icon] == ["p001-v1.svg"] and 190 < icon[0].y0 < 215 and icon[0].y1 < 245
+    texts = [p.text for p in pages[0] if not p.image]
+    assert "Hints & Tips" in texts and any(t.startswith("These boxes") for t in texts)   # the bar's label and the box text stay text
+    chart = [p for p in pages[1] if p.image]
+    assert [p.image for p in chart] == ["p002-v1.svg"]
+    assert not any(p.text in ("Start", "Process", "End") for p in pages[1])              # the chart's labels are part of the picture
+    assert not any(p.image for p in pages[2])                                              # a table: rules only
+    assert not any(p.image for p in pages[3])                                              # running text inside the drawing
+
+
+def test_a_new_icon_goes_where_its_place_on_the_page_says(pdf_with_drawings, tmp_path):
+    proj = Project.create(tmp_path / "o", "d", pdf_with_drawings.read_bytes(), "d")
+    page = proj.pages[0]
+    for o in [o for o in page["own"] if o.get("image")]:           # an old project: no picture yet
+        (proj.dir / "images" / o["image"]).unlink()
+        page["own"].remove(o)
+    page["images"] = []
+    page["translation"], page["status"] = "引言。\n\n提示\n\n說明。\n\n結尾。", "done"
+    proj.state["images_version"] = 1
+    proj.upgrade_images()
+    blocks = proj.pages[0]["translation"].split("\n\n")
+    assert blocks[1].startswith("image::images/p001-v1.svg") and len(blocks) == 5    # after the introduction, before the hint
+
+
+def test_text_amount_and_headings_decide_where_a_figure_goes():
+    from pdftran.pipeline import insert_image_at, place_hints
+
+    blocks = ["* 項目一\n* 項目二" + "。" * 500, "車牌說明。", "== 5.2 工作坊", "內文一。" + "字" * 90, "內文二。" + "字" * 110]
+    text = "\n\n".join(blocks)
+    img = "image::images/p142-m1.svg[圖片]"
+    # the source breaks the text above the figure into many blocks, the translation has one big list: characters count, not blocks
+    own = [{"text": "x" * 60, "y0": 60 + 25 * k, "y1": 80 + 25 * k} for k in range(12)] + [
+        {"text": "5.2 Workshops", "bold": True, "y0": 471, "y1": 491}, {"text": "y" * 560, "y0": 498, "y1": 565}]
+    ratio, before, after = place_hints(own, 380, 465)
+    assert before and not after and 0.4 < ratio < 0.6                        # a numbered, bold line right below the figure is a heading
+    assert insert_image_at(text, "p142-m1.svg", ratio, "", before, after).split("\n\n")[2] == img   # before the translated heading
+    assert insert_image_at(text, "p142-m1.svg", 0.5).split("\n\n").index(img) == 1                   # without the heading hint: by amount of text
+    assert insert_image_at(text, "p142-m1.svg", ratio, "", False, True).split("\n\n")[3] == img     # text above is a heading: right after one
+    assert insert_image_at("甲。\n\n乙。", "p001-m1.svg", 0.0).split("\n\n")[0].startswith("image::")
+
+
+def test_pieces_of_one_figure_that_overlap_become_one_picture(tmp_path):
+    doc = pymupdf.open()
+    p = doc.new_page(width=420, height=595)
+    p.insert_textbox(pymupdf.Rect(50, 60, 370, 110), "An introduction paragraph that is long enough to be body text. It ends here.", fontsize=11)
+    for cx in (80, 340):                                     # two symbols far apart …
+        p.draw_circle(pymupdf.Point(cx, 220), 14, color=(0, 0, 0))
+        p.draw_circle(pymupdf.Point(cx + 6, 220), 14, color=(0, 0, 0))
+    p.insert_text((58, 224), "A label that runs from the first symbol to the second one", fontsize=11)   # … joined by a label lying on both
+    p.insert_textbox(pymupdf.Rect(50, 340, 370, 380), "Closing paragraph of the page. It ends here.", fontsize=11)
+    path = tmp_path / "pieces.pdf"
+    doc.save(path)
+    pics = [x for x in extract_pages(path, tmp_path / "images")[0] if x.image]
+    assert len(pics) == 1
+
+
+# ---------------------------------------------------------------- moving a figure in the translation
+def test_move_image_block_moves_the_figure_with_its_text_table():
+    from pdftran.pipeline import LEGEND_TITLE, move_image_block
+
+    table = LEGEND_TITLE + '\n[caption="",cols="1,1",options="header"]\n|===\n|原文 |譯文\n|Hint |提示\n|==='
+    text = "\n\n".join(["_海報_", "海報像徽章。", "image::images/p141-v1.svg[圖片]", table, "* 項目一\n* 項目二", "結尾。"])
+    up, moved = move_image_block(text, "p141-v1.svg", -1)
+    assert moved and up.split("\n\n")[:2] == ["_海報_", "image::images/p141-v1.svg[圖片]"]
+    assert up.split("\n\n")[2].startswith(LEGEND_TITLE)                      # the table stays right below its figure
+    up2, _ = move_image_block(up, "p141-v1.svg", -1)
+    assert up2.startswith("image::images/p141-v1.svg") and up2.split("\n\n")[1].startswith(LEGEND_TITLE)
+    assert move_image_block(up2, "p141-v1.svg", -1) == (up2, False)           # already first: nothing moves
+    down, moved = move_image_block(text, "p141-v1.svg", 1)
+    assert moved and down.split("\n\n")[2].startswith("* 項目一") and down.split("\n\n")[3].startswith("image::")   # a list is one block
+    with pytest.raises(ValueError):
+        move_image_block(text, "nope.svg", 1)
+
+
+def test_a_table_after_a_caption_stays_with_the_caption():
+    from pdftran.pipeline import LEGEND_TITLE, move_image_block
+
+    table = LEGEND_TITLE + "\n|===\n|a |b\n|==="
+    text = "\n\n".join(["前言。", "image::images/p001-v1.svg[圖片]", "圖 1.1 說明", table, "後文。"])
+    down, _ = move_image_block(text, "p001-v1.svg", 1)
+    assert down.split("\n\n")[1] == "圖 1.1 說明" and down.split("\n\n")[2] == table.split("\n\n")[0] and "image::" in down.split("\n\n")[3]
+
+
+def test_move_figure_api(manual_project, tmp_path):
+    proj = manual_project
+    _translated(proj, 2, "標題\n\n第一段。\n\n最後一段。")
+    proj.add_manual_figure(2, FRAME)
+    blocks = proj.pages[1]["translation"].split("\n\n")
+    at = next(i for i, b in enumerate(blocks) if b.startswith("image::"))
+    client = TestClient(create_app(tmp_path / "data"))
+    url = "/api/projects/m/pages/2/figures/p002-m1.svg/move"
+    r = client.post(url, json={"delta": -1})
+    assert r.status_code == 200 and r.json() == {"moved": at > 0}
+    after = Project.load(tmp_path / "data" / "projects", "m").pages[1]
+    assert after["translation"].split("\n\n").index("image::images/p002-m1.svg[圖片]") == max(at - 1, 0)
+    assert after["edited"] is True                                                    # moving by hand counts as editing the page
+    assert client.post("/api/projects/m/pages/2/figures/nope.svg/move", json={"delta": 1}).status_code == 404
+    assert client.post("/api/projects/m/pages/9/figures/p002-m1.svg/move", json={"delta": 1}).status_code == 404
+
+
+def test_move_figure_refuses_while_translating(manual_project):
+    proj = manual_project
+    _translated(proj, 2, "第一段。\n\n最後一段。")
+    proj.add_manual_figure(2, FRAME)
+    proj.running = True
+    with pytest.raises(ValueError, match="翻譯進行中"):
+        proj.move_figure(2, "p002-m1.svg", -1)

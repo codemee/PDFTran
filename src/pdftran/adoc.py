@@ -40,6 +40,79 @@ def fix_title_levels(text: str) -> str:
     return "\n".join(out)
 
 
+_MACRO = re.compile(r"\b(?:latexmath|stem):\[")
+_RIGHT_DELIMS = ("\\right", "\\bigr", "\\Bigr", "\\biggr", "\\Biggr")
+
+
+def _escape_math_line(line: str) -> str:
+    """Escape the `]` inside the formulas of one line (see `fix_math_brackets`)."""
+    out, pos = [], 0
+    while True:
+        m = _MACRO.search(line, pos)
+        if not m:
+            out.append(line[pos:])
+            return "".join(out)
+        out.append(line[pos:m.end()])
+        i, depth, braces, buf, closed = m.end(), 0, 0, [], False
+        while i < len(line):
+            c = line[i]
+            if c == "\\" and i + 1 < len(line):  # an escaped character: `\]` closes an inner `[` just like `]` does
+                if line[i + 1] == "]":
+                    depth = max(depth - 1, 0)
+                buf.append(line[i:i + 2])
+                i += 2
+                continue
+            if c == "[":
+                depth += 1
+            elif c == "{":
+                braces += 1
+            elif c == "}":
+                braces -= 1
+            elif c == "]":
+                head = "".join(buf).rstrip()
+                if depth > 0 or braces > 0 or head.endswith(_RIGHT_DELIMS):  # closes an inner `[`, sits inside braces or after \right: not the macro's end
+                    depth = max(depth - 1, 0)
+                    buf.append("\\]")
+                    i += 1
+                    continue
+                closed = True
+                i += 1
+                break
+            buf.append(c)
+            i += 1
+        if not closed:  # no end found: leave the rest of the line as it is
+            out.append(line[m.end():])
+            return "".join(out)
+        out.append("".join(buf) + "]")
+        pos = i
+
+
+def fix_math_brackets(text: str) -> str:
+    """Write the `]` inside an inline formula as `\\]`.
+
+    AsciiDoc ends `latexmath:[ … ]` at the first `]` without a backslash, so `latexmath:[\\mathbf{R}^{[0,1]}]` is cut after
+    `[0,1`, the formula is unbalanced and shows as red source. The model is told to escape such brackets and sometimes
+    does not. A `]` that closes an inner `[`, sits inside braces or follows `\\right` is escaped; the first other `]` is
+    the end of the formula. Already escaped text stays as it is. Lines inside code / passthrough / comment blocks are left alone."""
+    out, fence = [], None
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if fence:
+            if stripped == fence:
+                fence = None
+        elif len(stripped) >= 4 and stripped == stripped[0] * len(stripped) and stripped[0] * 4 in _FENCES:
+            fence = stripped
+        elif "[" in line and ("latexmath:[" in line or "stem:[" in line):
+            line = _escape_math_line(line)
+        out.append(line)
+    return "\n".join(out)
+
+
+def tidy(text: str) -> str:
+    """What a translation goes through before it is kept: title levels and formula brackets."""
+    return fix_math_brackets(fix_title_levels(text))
+
+
 def page_block(state: dict, n: int) -> str:
     """The editable AsciiDoc of page n: its translation plus paragraphs carried over from n to later pages."""
     pages = state["pages"]
