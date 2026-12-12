@@ -65,6 +65,8 @@ The carried paragraph's translation sits at the **end** of the starting page's b
 
 Old projects: a `plan_version` in `state.json` below `PLAN_VERSION` (2) means the project was planned the old way (last block only). Pressing "re-translate all" first runs `Project.replan`, which re-plans from the PDF (`own`, `images`, `carry_in`, `carry_origin`; `carry_translation` is cleared, the glossary is kept), since every page is translated again and the old translations are replaced anyway; translating only what is missing leaves the plan alone.
 
+Progress and cancelling when a PDF is opened: `PUT /api/projects` only runs `Project.begin` (stores the PDF, counts the pages with PyMuPDF, builds empty page placeholders, `preparing = {pct, pages}`) and returns the summary, the front end opens the project at once and pdf.js reads `source.pdf` directly, so the original can be browsed immediately. `Project.prepare`, which reads text and pictures, is started in a background thread with `isolated=True`, which puts the actual reading in a **child process** (`multiprocessing` spawn, progress and result over a pipe, cancelling is `terminate`; the packaged app relies on the `freeze_support()` at the start of `cli.main`): PyMuPDF holds the GIL while it reads, so inside the same process a 1220-page book starved the web server (loading the PDF took seconds, requests nearly a second), while with a child process requests are back to tens of milliseconds. `/adoc` returns `adoc.assemble(state)` while reading (there is no file yet). In the child: `extract_pages` and `_extract_images` call `checkpoint(fraction)` per page (text, picture info and pictures take a third each); `prepare`'s `step` checks the `cancel` event and every 1 % updates `preparing.pct` and `version += 1`, which the SSE stream pushes to the progress card (`#preparing`). `save()` writes nothing while reading and `state.json` is written when it is done, so an unfinished project is not listed; at start `create_app` removes folders that have a `source.pdf` but no `state.json`. Cancel: `POST /api/projects/{id}/prepare/cancel` sets the event, `extract.Cancelled` makes the thread remove the folder and the registry entry; a failed reading sets `prepare_error`, which the front end shows before removing the project. Translating, editing, marking figures, the glossary and project export answer 409 while reading. `Project.create` stays as the synchronous `begin` + `prepare` (command line, tests).
+
 Heading level: the model sometimes writes a chapter title with a single `=` (AsciiDoc's document title, which the viewer does not show). `adoc.fix_title_levels` turns a standalone `= Title` line outside code / passthrough blocks into `== Title`; it is applied when a translation is stored, in `page_block`, and when an old project is loaded (which also rewrites the `.adoc`); the prompt also asks for headings to start at `==`.
 
 `]` inside formulas: AsciiDoc ends `latexmath:[ … ]` at the first `]` without a backslash, so `latexmath:[\mathbf{R}^{[0,1]}]` is cut after `[0,1`, the formula is unbalanced and shows as red source. The prompt asks for `\]`, but the model sometimes forgets. `adoc.fix_math_brackets` (with the heading fix: `adoc.tidy`) scans inline formulas line by line: a `]` that closes an inner `[`, sits inside braces or follows `\right` gets a backslash, and the first other `]` is taken as the end of the formula; escaped text is left alone (idempotent), code / passthrough blocks are skipped, and a formula with no end is kept as it is. It runs where the heading fix does: when a page (a whole run or a single page, including carried and neighbouring boundary paragraphs) or a hand edit is stored, and when an old project is loaded (which also rewrites the `.adoc`).
@@ -125,7 +127,7 @@ There is no mature, lossless WYSIWYG for AsciiDoc; round-tripping through HTML s
 | Path (relative to the user data folder) | Content |
 |---|---|
 | `projects/<id>/` | One project per PDF: `source.pdf`, `state.json`, `glossary.json`, `<id>.adoc` |
-| `settings.json` | Preferences (currently the model name only). **The API key is not in this file**: it is stored in the OS credential store (`credentials.py` via `keyring`, service `PDFTran`); with no store available it stays in memory only |
+| `settings.json` | Preferences (model name, text size, zoom, language, theme, `last_project` = the project that was open last, opened again at the next start). **The API key is not in this file**: it is stored in the OS credential store (`credentials.py` via `keyring`, service `PDFTran`); with no store available it stays in memory only |
 
 The folder is resolved by `paths.py`: Windows `%LOCALAPPDATA%\PDFTran`, macOS `~/Library/Application Support/PDFTran`, Linux `$XDG_DATA_HOME` or `~/.local/share/PDFTran`; override with `PDFTRAN_DATA_DIR` or `--data-dir`. The app never writes to its install directory or the current working directory, so it also works when packaged read-only.
 
@@ -152,6 +154,9 @@ On reload, a leftover `running` is reset to `pending`.
 | Glossary saved | `done` pages whose source contains an added / re-translated / removed term become `stale` |
 | Translation error | That page is `error` and the batch stops; start again to resume from it |
 
+**Why a page needs retranslating**: every time a page becomes `stale` the reason is kept in its `stale_why` (`pipeline._mark_stale`; cleared by a new translation; `pages[].why` in the summary): `new_term` (a term added while translating page N), `edit_term` (a glossary edit, with the old rendering in `old`), `context` (the previous page was translated again and its last paragraph changed). The front end shows it in a hover panel on the "needs retranslation" badge and marks the words with a highlighter, in the translation (`markView`) and on the PDF (`GET /api/projects/{id}/pages/{n}/find?q=…`, PyMuPDF `search_for`, page-fraction boxes, only asked for pages near the window). Each translated page also gets `translated_at`.
+
+
 ## Glossary rules
 
 - The model reports via `new_terms`; an existing source (case-insensitive) is **never overwritten**.
@@ -177,6 +182,7 @@ On reload, a leftover `running` is reset to `pending`.
 | `POST /api/projects/{id}/export/{pdf\|epub}` | body `{"title", "chapters": [{"title", "xhtml"}]}`; returns the file bytes. The page renders HTML with Asciidoctor.js, splits it at top-level sections and serialises each chapter to well-formed XHTML with `XMLSerializer` (the server validates it; invalid → 400). The desktop app then writes the file through `save_file` (pywebview's save dialog) |
 | `POST /api/models` | The models this key can use (Anthropic `models.list`). A `api_key` in the body is used if present (lets a new key be checked before saving; it is **not** stored by this call), otherwise the stored one; an invalid key gives 401, other failures 502 |
 | `PUT /api/projects/{id}/glossary` | Save glossary, returns the `stale` page numbers |
+| `GET /api/projects/{id}/pages/{n}/find?q=…` | Where the words are on that PDF page (page-fraction boxes), for highlighting |
 | `GET /api/projects/{id}/events` | SSE; pushes a summary whenever progress or content changes |
 
 ## Frontend layout (one page per row)
@@ -228,6 +234,14 @@ An old project (a page has no `images` field, or `images_version` in `state.json
 - **Formulas as SVG**: in the preview `renderMath` wraps each formula in `<span class="mathwrap" data-tex="…">` with a download button. KaTeX cannot make an SVG (HTML + fonts), so MathJax's `tex-svg.js` (`vendor/mathjax/`, 2 MB, Apache-2.0, loaded on first use, `fontCache: "none"` so each SVG is self-contained; `currentColor` → black, `ex` sizes → px, the TeX source goes in `<desc>`) converts the TeX. "Formulas" in the export window converts every formula of the saved `.adoc` in the page (named `pNNN-eqK.svg`, page and order of appearance) and posts them to `POST /api/projects/{id}/formulas-zip`, which only validates the names and zips them. Preview and SVG may differ slightly in glyph shapes.
 - Paragraphs in the graphical editor are `contenteditable`, so inline formulas stay source text (not rendered): `htmlToInline` could not rebuild KaTeX's DOM. Display formulas are raw blocks and go through `toHtml`, so they render.
 - The system prompt asks the model to write formulas in this syntax; formulas extracted from PDFs are often loose symbols, so it keeps the original text when unsure.
+
+## Keyboard (`app.js`)
+
+| Item | Notes |
+|---|---|
+| Shortcuts | Windows / Linux: `Alt` + letter, text size `Ctrl` + `+` / `-`; macOS: `Cmd` + letter (settings `Cmd+,`). Matched by `e.code` (independent of the IME); ignored while a button is disabled or hidden; paused while a dialog is open. Tooltips get the shortcut from `addKeyHint` |
+| Access keys | Non-macOS only: the buttons of the glossary / settings / export dialogs (`ACCESS`), an underlined letter in English labels and a bracketed letter in Chinese ones, via `accessKey` |
+| Post-processing | `adoc.fix_cjk_emphasis`: `_x_`, `*x*` and `` `x` `` touching Chinese text become the doubled marks (AsciiDoc's single-mark emphasis does not apply next to Chinese) |
 
 ## Status bar (`say()` in `app.js`)
 

@@ -70,25 +70,37 @@ def apply_user_edit(old: list[dict], new: list[dict]) -> tuple[list[dict], set[s
     return final, changed
 
 
-def inconsistent_pages(pages: list[dict], terms: list[dict]) -> list[int]:
+def inconsistent_terms(pages: list[dict], terms: list[dict]) -> dict[int, list[str]]:
     """Translated pages whose source contains a new term but whose translation does not use the term's target:
-    only those can disagree with the glossary (a page that already says the same thing needs no retranslation)."""
-    out = []
+    only those can disagree with the glossary (a page that already says the same thing needs no retranslation).
+    Maps each such page to the terms (their source words) that disagree."""
+    out: dict[int, list[str]] = {}
     for p in pages:
         if not (p.get("translation") or p.get("carry_translation")):
             continue
         src = "\n".join([p.get("carry_in") or ""] + [q["text"] for q in p["own"]]).casefold()
         tr = ((p.get("translation") or "") + "\n" + (p.get("carry_translation") or "")).casefold()
-        if any(_key(t["source"]) in src and _key(t["target"]) not in tr for t in terms if _key(t["source"]) and _key(t["target"])):
-            out.append(p["n"])
+        hit = [t["source"] for t in terms if _key(t["source"]) and _key(t["target"]) and _key(t["source"]) in src and _key(t["target"]) not in tr]
+        if hit:
+            out[p["n"]] = hit
+    return out
+
+
+def inconsistent_pages(pages: list[dict], terms: list[dict]) -> list[int]:
+    return list(inconsistent_terms(pages, terms))
+
+
+def affected_terms(pages: list[dict], changed: set[str]) -> dict[int, list[str]]:
+    """Maps each page whose source text contains a changed term to those terms (casefolded sources)."""
+    out: dict[int, list[str]] = {}
+    for p in pages:
+        hay = "\n".join([p.get("carry_in") or ""] + [q["text"] for q in p["own"]]).casefold()
+        hit = sorted(k for k in changed if k and k in hay)
+        if hit:
+            out[p["n"]] = hit
     return out
 
 
 def affected_pages(pages: list[dict], changed: set[str]) -> list[int]:
     """Page numbers whose source text contains any changed term."""
-    out = []
-    for p in pages:
-        hay = "\n".join([p.get("carry_in") or ""] + [q["text"] for q in p["own"]]).casefold()
-        if any(k and k in hay for k in changed):
-            out.append(p["n"])
-    return out
+    return list(affected_terms(pages, changed))

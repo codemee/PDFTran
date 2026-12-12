@@ -121,3 +121,10 @@ def test_brackets_inside_inline_formulas_are_escaped():
     code = "----\nlatexmath:[\\mathbf{R}^{[0,1]}]\n----"
     assert fix(code) == code                                                                           # code blocks stay untouched
 
+def test_emphasis_touching_chinese_text_uses_the_doubled_mark():
+    from pdftran import adoc
+
+    assert adoc.tidy("* _硬體：_邏輯閘") == "* __硬體：__邏輯閘"
+    assert adoc.tidy("這是 *粗體*文字 和 `程式`碼") == "這是 **粗體**文字 和 ``程式``碼"
+    for same in ("plain _it_ here", "中文 _it_ 中文", "snake_case_name 中文", "latexmath:[a_b_c]中文 _x_", "----\n_硬體：_邏輯\n----"):
+        assert adoc.tidy(same) == same

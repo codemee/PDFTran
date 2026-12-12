@@ -63,3 +63,27 @@ def memory_keyring():
     backend = MemoryKeyring()
     keyring.set_keyring(backend)
     yield backend
+
+
+@pytest.fixture(autouse=True)
+def _upload_waits_until_the_pdf_is_read(monkeypatch):
+    """Uploading a PDF answers at once and reads it in the background (`preparing`); most tests want the finished project,
+    so `client.put("/api/projects?name=…")` waits for the reading unless the test passes `wait=False`."""
+    import time
+
+    from fastapi.testclient import TestClient
+
+    real = TestClient.put
+
+    def put(self, url, *args, wait=True, **kwargs):
+        r = real(self, url, *args, **kwargs)
+        if wait and r.status_code == 200 and url.startswith("/api/projects?name="):
+            pid = r.json()["id"]
+            for _ in range(600):
+                s = self.get(f"/api/projects/{pid}").json()
+                if not s["preparing"] and s["prepare_error"] is None:
+                    break
+                time.sleep(0.05)
+        return r
+
+    monkeypatch.setattr(TestClient, "put", put)

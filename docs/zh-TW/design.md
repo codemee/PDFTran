@@ -65,6 +65,8 @@ PDF ──extract──▶ 每頁段落 ──plan_pages──▶ 每頁 { own, 
 
 舊專案：`state.json` 的 `plan_version` 小於 `PLAN_VERSION`（2）表示用舊規劃（只看最後一段）建立。按「全部重譯」時 `Project.replan` 先依 PDF 重新規劃（`own`、`images`、`carry_in`、`carry_origin`；清除 `carry_translation`，術語表保留），因為每一頁都會重譯，舊譯文本來就要被取代；只補翻缺的頁面時不動規劃。
 
+開啟 PDF 的進度與取消：`PUT /api/projects` 只做 `Project.begin`（寫入 PDF、用 PyMuPDF 數頁數、建立空白頁面骨架、`preparing = {pct, pages}`）就回傳摘要，前端立刻開啟專案，pdf.js 直接讀 `source.pdf`，所以原文馬上可看。讀文字與圖片的 `Project.prepare` 在背景執行緒啟動，並用 `isolated=True` 把實際的讀取放到**子行程**（`multiprocessing` spawn，進度與結果走 pipe，取消直接 `terminate`；封裝版靠 `cli.main` 開頭的 `freeze_support()`），因為 PyMuPDF 讀取時一直握著 GIL，同一個行程裡 1220 頁的書會讓網頁伺服器卡住（載入 PDF 要數秒、請求延遲近 1 秒），改成子行程後請求回到數十毫秒。讀取中 `/adoc` 回傳 `adoc.assemble(state)`（此時還沒有檔案）。子行程裡：`extract_pages` 與 `_extract_images` 每頁呼叫 `checkpoint(fraction)`（文字、圖片資訊、圖片三段各佔 1/3），`prepare` 的 `step` 檢查 `cancel` 事件並每 1% 更新 `preparing.pct`、`version += 1`，SSE 就把進度推給前端的進度卡片（`#preparing`）。讀取中 `save()` 不寫檔，`state.json` 在完成時才寫，所以沒讀完的專案不會出現在清單；啟動時 `create_app` 會刪掉只有 `source.pdf` 沒有 `state.json` 的資料夾。取消：`POST /api/projects/{id}/prepare/cancel` 設定事件，`extract.Cancelled` 讓背景緒刪除資料夾並從登錄表移除；讀取失敗則設 `prepare_error`，前端顯示後刪除專案。讀取中翻譯、編輯、標圖、術語表、匯出專案一律回 409。`Project.create` 保留為 `begin` + `prepare` 的同步版本（命令列、測試）。
+
 標題層級：模型有時把章名寫成單一個 `=`（AsciiDoc 的文件標題，預覽不顯示）。`adoc.fix_title_levels` 把程式碼／直通區塊以外、獨立一行的 `= 標題` 改成 `== 標題`，翻譯存檔時、讀取 `page_block` 時、舊專案載入時（會順便重寫 `.adoc`）都會套用；提示詞也要求標題從 `==` 開始。
 
 公式中的 `]`：AsciiDoc 的 `latexmath:[ … ]` 在第一個沒有反斜線的 `]` 就結束，所以 `latexmath:[\mathbf{R}^{[0,1]}]` 會在 `[0,1` 被截斷、公式不成對而顯示成紅字。提示詞要求寫成 `\]`，但模型偶爾漏寫。`adoc.fix_math_brackets`（與標題修正合稱 `adoc.tidy`）逐行掃描行內公式：配對內層 `[` 的 `]`、位於大括號內的 `]`、接在 `\right` 之後的 `]` 補上反斜線，其餘第一個 `]` 視為公式結尾；已跳脫的不動（可重複執行）、程式碼／直通區塊不處理、找不到結尾就原樣保留。套用時機與標題修正相同：整頁或單頁翻譯存檔（含承接段落、鄰頁邊界段落）、手動編輯存檔、舊專案載入（會順便重寫 `.adoc`）。
@@ -125,7 +127,7 @@ AsciiDoc 註解行，任何渲染器都不會顯示：
 | 路徑（相對於使用者資料夾） | 內容 |
 |---|---|
 | `projects/<id>/` | 每個 PDF 一個專案：`source.pdf`、`state.json`、`glossary.json`、`<id>.adoc` |
-| `settings.json` | 偏好設定（目前只有模型名稱）。**API 金鑰不在此檔**，而是存於作業系統憑證庫（`credentials.py`，使用 `keyring`，服務名 `PDFTran`）；無可用憑證庫時只留在記憶體 |
+| `settings.json` | 偏好設定（模型名稱、字級、縮放、語言、配色、`last_project`＝上次開啟的專案，下次啟動預設開啟它）。**API 金鑰不在此檔**，而是存於作業系統憑證庫（`credentials.py`，使用 `keyring`，服務名 `PDFTran`）；無可用憑證庫時只留在記憶體 |
 
 資料夾由 `paths.py` 決定：Windows `%LOCALAPPDATA%\PDFTran`、macOS `~/Library/Application Support/PDFTran`、Linux `$XDG_DATA_HOME` 或 `~/.local/share/PDFTran`；可用 `PDFTRAN_DATA_DIR` 或 `--data-dir` 覆寫。程式本身不寫入安裝目錄或目前工作目錄，因此打包成唯讀的桌面 App 也能運作。
 
@@ -150,6 +152,9 @@ AsciiDoc 註解行，任何渲染器都不會顯示：
 | 單頁重譯完成 | 只有本頁**最後一段**譯文有變動（下一頁翻譯時看到的前文結尾），且模型沒有已同步處理下一頁第一段時，下一頁才標為 `stale` |
 | 翻譯時模型回報新術語 | 原文含該新術語、且**譯文沒有出現該譯名**的其他已翻譯頁標為 `stale`（`glossary.inconsistent_pages`；譯文已用同一譯名的頁面不動） |
 | 術語表儲存 | 原文含「新增／譯名變更／刪除」術語的 `done` 頁標為 `stale` |
+
+**需重譯的原因**：每次標為 `stale` 都記在該頁 `stale_why`（`pipeline._mark_stale`；重譯後清除，摘要的 `pages[].why`）：`new_term`（第 N 頁新增的術語）、`edit_term`（術語表修改，附當時的舊譯名 `old`）、`context`（前一頁重譯後結尾段落變動）。前端在「需重譯」標籤上以懸停面板顯示，並用螢光筆標出譯文中的詞（`markView`）與 PDF 上的位置（`GET /api/projects/{id}/pages/{n}/find?q=…`，PyMuPDF `search_for`，回傳頁面比例座標，只查接近視窗的頁）。每頁翻完另記 `translated_at`。
+
 | 翻譯失敗 | 該頁 `error`，整批停止；再按開始會從該頁續跑 |
 
 ## 術語表規則
@@ -177,6 +182,7 @@ AsciiDoc 註解行，任何渲染器都不會顯示：
 | `POST /api/projects/{id}/export/{pdf\|epub}` | body `{"title", "chapters": [{"title", "xhtml"}]}`；回傳檔案位元組。章節由前端用 Asciidoctor.js 轉成 HTML、依一級章節切開，再經 `XMLSerializer` 變成合法 XHTML（伺服器會驗證，不合法回 400）。桌面 App 取得檔案後由 `save_file`（pywebview 另存對話框）寫入 |
 | `POST /api/models` | 這把金鑰可用的模型（Anthropic `models.list`）。body 的 `api_key` 若有就用它（儲存前先驗證新金鑰，**不會**因此儲存），否則用已存的；金鑰無效回 401、其他失敗回 502 |
 | `PUT /api/projects/{id}/glossary` | 儲存術語表，回傳 `stale` 頁號 |
+| `GET /api/projects/{id}/pages/{n}/find?q=…` | 詞在 PDF 該頁的位置（頁面比例座標），供螢光標示 |
 | `GET /api/projects/{id}/events` | SSE，進度或內容變動時推送摘要 |
 
 ## 前端版面（一頁一列）
@@ -228,6 +234,14 @@ epeated；同一張圖出現在別的位置不算）。不計數直接略過：�
 - **公式存成 SVG**：預覽時 `renderMath` 把每條公式包在 `<span class="mathwrap" data-tex="…">` 並附下載按鈕。KaTeX 無法輸出 SVG（只有 HTML＋字型），所以改用 MathJax 的 `tex-svg.js`（`vendor/mathjax/`，約 2 MB、Apache-2.0，第一次用到才載入，`fontCache: "none"` 讓每個 SVG 自成一體；`currentColor` 換成黑色、`ex` 尺寸換成 px、TeX 原始碼放在 `<desc>`）轉換。匯出視窗的「公式」會在頁面端把儲存的 `.adoc` 裡每條公式轉成 SVG（命名 `pNNN-eqK.svg`＝頁碼與出現順序），再 POST 到 `POST /api/projects/{id}/formulas-zip`，伺服器只驗證檔名並打包。預覽與 SVG 的字形細節可能略有不同。
 - 圖形編輯器的段落是 `contenteditable`，行內公式維持原始碼文字（不渲染），避免 `htmlToInline` 無法還原 KaTeX 的 DOM；獨立公式屬於 raw 區塊，走 `toHtml` 所以會渲染。
 - 系統提示詞要求模型把公式寫成上述語法；PDF 抽出的公式常是零散符號，沒把握時保留原文字。
+
+## 鍵盤（`app.js`）
+
+| 項目 | 說明 |
+|---|---|
+| 快捷鍵 | Windows／Linux：`Alt`＋字母，字級 `Ctrl`＋`+`／`−`；macOS：`⌘`＋字母（設定 `⌘,`）。用 `e.code` 判斷（不受輸入法影響），按鈕停用或隱藏時不反應；對話框開著時暫停。提示文字由 `addKeyHint` 附上 |
+| 存取鍵 | 只在非 macOS：術語表／設定／匯出對話框的按鈕（`ACCESS`），英文標籤加底線，中文標籤附括號字母，用 `accessKey` |
+| 譯文後處理 | `adoc.fix_cjk_emphasis`：緊鄰中文的 `_x_`、`*x*`、`` `x` `` 改成雙符號（AsciiDoc 的單符號強調在中文旁不成立） |
 
 ## 狀態列（`say()`，`app.js`）
 

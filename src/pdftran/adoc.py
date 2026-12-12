@@ -108,10 +108,54 @@ def fix_math_brackets(text: str) -> str:
     return "\n".join(out)
 
 
-def tidy(text: str) -> str:
-    """What a translation goes through before it is kept: title levels and formula brackets."""
-    return fix_math_brackets(fix_title_levels(text))
+_CJK = "\u2e80-\u9fff\u3000-\u303f\uff00-\uffef"
+# constrained emphasis: _x_, *x*, `x` (not touching a letter, digit or the mark itself on the outside)
+_EMPH = {m: re.compile(rf"(?<![A-Za-z0-9{re.escape(m)}\\])({re.escape(m)})([^\s{re.escape(m)}](?:[^{re.escape(m)}\n]*?[^\s{re.escape(m)}])?)({re.escape(m)})(?![A-Za-z0-9{re.escape(m)}])") for m in "_*`"}
+_CJK_RE = re.compile(f"[{_CJK}]")
+_SKIP_LINE = re.compile(r"latexmath:|stem:\[|pass:|\+\+\+|^\s*(?://|image::?|include::)")
 
+
+def _unconstrain(seg: str) -> str:
+    for mark, rx in _EMPH.items():
+        def fix(m: re.Match, mark=mark) -> str:
+            before = seg[m.start() - 1] if m.start() else ""
+            after = seg[m.end()] if m.end() < len(seg) else ""
+            if (before and _CJK_RE.match(before)) or (after and _CJK_RE.match(after)):
+                return f"{mark * 2}{m.group(2)}{mark * 2}"
+            return m.group(0)
+        if mark in seg:
+            seg = rx.sub(fix, seg)
+    return seg
+
+
+def fix_cjk_emphasis(text: str) -> str:
+    """Write `_x_`, `*x*` and `` `x` `` next to Chinese text as `__x__`, `**x**` and ``` ``x`` ```.
+
+    AsciiDoc's single-mark emphasis (constrained) ends only before a space or punctuation, but a Chinese character counts as a
+    letter: `_硬體：_邏輯閘` stays as literal underscores. The doubled mark (unconstrained) works anywhere. Only spans that
+    touch a Chinese character are changed; code / passthrough / comment blocks, formulas and the text inside `code` are left alone."""
+    out, fence = [], None
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if fence:
+            if stripped == fence:
+                fence = None
+        elif len(stripped) >= 4 and stripped == stripped[0] * len(stripped) and stripped[0] * 4 in _FENCES:
+            fence = stripped
+        elif not _SKIP_LINE.search(line) and _CJK_RE.search(line) and ("_" in line or "*" in line or "`" in line):
+            parts = re.split(r"(``?[^`\n]*``?)", line)  # odd parts are code spans: keep their text, still fix the mark pair outside
+            for i in range(1, len(parts), 2):  # a `code` span touching a Chinese character needs the doubled mark too
+                p = parts[i]
+                if len(p) > 2 and p[1] != "`" and ((parts[i - 1][-1:] and _CJK_RE.match(parts[i - 1][-1])) or (parts[i + 1][:1] and _CJK_RE.match(parts[i + 1][0]))):
+                    parts[i] = "`" + p + "`"
+            line = "".join(p if i % 2 else _unconstrain(p) for i, p in enumerate(parts))
+        out.append(line)
+    return "\n".join(out)
+
+
+def tidy(text: str) -> str:
+    """What a translation goes through before it is kept: title levels, formula brackets, emphasis next to Chinese."""
+    return fix_cjk_emphasis(fix_math_brackets(fix_title_levels(text)))
 
 def page_block(state: dict, n: int) -> str:
     """The editable AsciiDoc of page n: its translation plus paragraphs carried over from n to later pages."""

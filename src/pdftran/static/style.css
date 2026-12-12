@@ -146,7 +146,10 @@ body.dropping::after { content: attr(data-drop); position: fixed; inset: 8px; z-
 #rows { position: relative; flex: 1; min-height: 0; overflow-y: auto; padding: 0 12px 12px; } /* no scroll-snap: with page-tall rows WebKit pulls a slow trackpad scroll back to the row top */
 #rows::after { content: ''; display: block; height: 60vh; } /* lets the last page scroll up to the top too */
 .rows-head { position: sticky; top: 0; z-index: 5; display: grid; grid-template-columns: 1fr 1fr; gap: var(--col-gap); padding: 4px 0; height: 44px; box-sizing: border-box; margin-bottom: 10px; background: var(--bg); font-size: 12px; color: var(--mute); font-weight: 600; }
-.row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--col-gap); align-items: stretch; margin-bottom: 14px; scroll-margin-top: 54px; }
+.row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--col-gap); align-items: stretch; margin-bottom: 14px; scroll-margin-top: 54px;
+  /* rows far from the window are not laid out (a 1200-page book has tens of thousands of elements); the padding keeps the
+     glow of the active page from being cut off by the clipping that goes with it */
+  content-visibility: auto; contain-intrinsic-size: auto var(--row-h, 800px); padding: 8px 6px; margin: -8px -6px 6px; }
 .row .cell { min-width: 0; }
 .empty { color: var(--mute); text-align: center; margin-top: 30vh; }
 .hcell { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -177,7 +180,15 @@ body.figure-mode .page-label { pointer-events: none; }
 .tr-head { display: flex; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); border-radius: 8px 8px 0 0; }
 .badge { font-size: 12px; padding: 1px 10px; border-radius: 999px; background: var(--soft); color: var(--mute); }
 .badge.done { background: var(--ok-soft); color: var(--ok); }
-.badge.stale { background: var(--warn-soft); color: var(--warn-ink); }
+.badge.stale { background: var(--warn-soft); color: var(--warn-ink); cursor: help; }
+.bwrap { position: relative; display: inline-block; }
+.why-pop { display: none; position: absolute; top: calc(100% + 6px); left: 0; z-index: 50; width: max-content; max-width: 340px; background: var(--tip-bg); color: var(--tip-ink); font: 12px/1.5 "Segoe UI","Microsoft JhengHei UI",system-ui,sans-serif; padding: 8px 12px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.25); text-align: left; }
+.why-layer { position: absolute; inset: 0; pointer-events: none; }
+.why-box { position: absolute; background: rgba(255,214,0,.45); mix-blend-mode: multiply; border-radius: 2px; }
+mark.why-mark { background: rgba(255,214,0,.5); color: inherit; border-radius: 2px; padding: 0 1px; }
+.why-pop ul { margin: 4px 0 0; padding-left: 16px; }
+.why-pop li + li { margin-top: 3px; }
+.bwrap.has-why:hover .why-pop, .bwrap.has-why:focus-within .why-pop { display: block; }
 .badge.running { background: var(--run-soft); color: var(--accent-text); }
 .badge.error { background: var(--err-soft); color: var(--err); }
 
@@ -213,6 +224,7 @@ dialog { width: min(900px, 92vw); border: none; border-radius: 16px; padding: 22
 dialog::backdrop { background: var(--backdrop); }
 dialog h2 { margin: 0 0 8px; font-size: 18px; }
 dialog h2 small { font-size: 12px; color: var(--mute); font-weight: normal; margin-left: 8px; }
+.panel-ver { padding: 6px 10px 2px; margin-top: 2px; border-top: 1px solid var(--line); font-size: 12px; color: var(--mute); text-align: center; user-select: text; }
 .gloss-scroll { max-height: 60vh; overflow: auto; }
 #gloss-table { width: 100%; border-collapse: collapse; }
 #gloss-table th { text-align: left; font-size: 12px; color: var(--mute); position: sticky; top: 0; background: var(--panel); }
@@ -369,6 +381,14 @@ dialog h2 small { font-size: 12px; color: var(--mute); font-weight: normal; marg
 
 .busy .scan { position: absolute; left: 0; right: 0; height: 3px; background: linear-gradient(90deg, transparent, var(--accent), transparent); box-shadow: 0 0 18px 5px color-mix(in srgb, var(--accent) 40%, transparent); animation: scanline 2.4s linear infinite; }
 /* the one label for the page being translated: fixed in the middle of the window whatever the scroll position */
+#preparing { position: fixed; left: 50%; bottom: 52px; transform: translateX(-50%); z-index: 60; min-width: 340px; padding: 12px 16px 14px; border-radius: 14px; background: var(--panel); box-shadow: 0 14px 44px var(--shadow), 0 0 0 1px var(--line); animation: pop .22s ease-out; }
+.prep-row { display: flex; align-items: center; gap: 12px; font-size: 14px; font-weight: 600; color: var(--ink); }
+.prep-row #prep-text { flex: 1; }
+.prep-row button { padding: 5px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); font-size: 13px; cursor: pointer; }
+.prep-row button:hover:not(:disabled) { border-color: var(--accent); }
+.prep-row button:disabled { opacity: .5; cursor: default; }
+.prep-bar { margin-top: 10px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+#prep-fill { height: 100%; width: 0; background: var(--accent); transition: width .25s ease-out; }
 #now-translating { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 40; display: flex; align-items: center; gap: 12px; padding: 12px 24px; border-radius: 999px; background: var(--panel); color: var(--accent-text); font-weight: 600; font-size: 16px; box-shadow: 0 10px 34px var(--shadow); cursor: pointer; animation: pop-center .25s ease-out; }
 #now-translating:hover { background: var(--accent-soft); }
 @keyframes pop-center { from { opacity: 0; transform: translate(-50%, -46%) scale(.97); } to { opacity: 1; transform: translate(-50%, -50%) scale(1); } }

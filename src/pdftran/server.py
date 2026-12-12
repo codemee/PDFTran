@@ -8,16 +8,19 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import threading
 import zipfile
 from pathlib import Path
 from typing import Callable
 
-from fastapi import FastAPI, HTTPException, Request
+import pymupdf
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, archive, credentials, export
+from . import __version__, adoc, archive, credentials, export
+from .extract import Cancelled
 from .pipeline import Project, list_projects, slugify
 from .translate import DEFAULT_MODEL, ClaudeTranslator, DemoTranslator, Translator
 
@@ -72,7 +75,7 @@ def create_app(
     demo = bool(os.environ.get("PDFTRAN_FAKE"))
     # settings.json holds preferences only (model name, translation font size). The API key lives in the OS
     # credential store (never in a plain file); if none is available it stays in memory for this session.
-    settings: dict = {"api_key": None if demo else credentials.load_key(), "model": None, "font_size": None, "page_images": False, "image_zoom": None, "table_zoom": None, "lang": "auto", "theme": "auto"}
+    settings: dict = {"api_key": None if demo else credentials.load_key(), "model": None, "font_size": None, "page_images": False, "image_zoom": None, "table_zoom": None, "lang": "auto", "theme": "auto", "last_project": None}
     key_persisted = bool(settings["api_key"])
     try:
         saved = json.loads(settings_file.read_text(encoding="utf-8"))
@@ -83,13 +86,14 @@ def create_app(
         settings["page_images"] = saved.get("page_images") is True
         settings["image_zoom"] = _clamp_zoom(saved.get("image_zoom"), *IMAGE_ZOOM)
         settings["table_zoom"] = _clamp_zoom(saved.get("table_zoom"), *TABLE_ZOOM)
+        settings["last_project"] = saved.get("last_project") if isinstance(saved.get("last_project"), str) else None
     except (OSError, ValueError, AttributeError):
         pass
 
     def save_prefs() -> None:
         settings_file.write_text(
             json.dumps(
-                {k: settings[k] for k in ("model", "font_size", "page_images", "image_zoom", "table_zoom", "lang", "theme")},
+                {k: settings[k] for k in ("model", "font_size", "page_images", "image_zoom", "table_zoom", "lang", "theme", "last_project")},
                 ensure_ascii=False,
             ),
             encoding="utf-8",
@@ -107,6 +111,10 @@ def create_app(
 
     factory = translator_factory or default_factory
     projects: dict[str, Project] = {}
+    if root.exists():  # a PDF that was still being read when the app closed: its folder has a PDF but no state
+        for d in root.iterdir():
+            if d.is_dir() and (d / "source.pdf").exists() and not (d / "state.json").exists():
+                shutil.rmtree(d, ignore_errors=True)
     app = FastAPI(title="PDFTran")
     app.state.stopping = False  # set by the desktop launcher on exit: ends the open event streams
 
@@ -141,6 +149,7 @@ def create_app(
             "page_images": settings["page_images"],  # also send each page's picture to the model (off by default)
             "lang": settings["lang"],  # UI language: auto / zh-TW / en
             "theme": settings["theme"],  # colour theme: auto / light / dark
+            "last_project": settings["last_project"],  # the project that was open last: opened again at the next start
         }
 
     @app.put("/api/settings")
@@ -166,6 +175,10 @@ def create_app(
                 save_prefs()
         if "page_images" in body:
             settings["page_images"] = body["page_images"] is True  # anything but a real true means off
+            save_prefs()
+        if "last_project" in body:
+            lp = body["last_project"]
+            settings["last_project"] = lp if isinstance(lp, str) and lp else None
             save_prefs()
         for key, allowed in (("lang", LANGS), ("theme", THEMES)):
             if key in body:
@@ -208,20 +221,48 @@ def create_app(
             out.append({"id": pid, "source_name": p.state["source_name"], "pages": len(p.pages), "done": done})
         return out
 
+    def ready(p: Project) -> None:
+        if p.preparing:
+            raise HTTPException(409, "正在讀取 PDF 內容，請稍候")
+
     @app.put("/api/projects")
     async def project_upload(request: Request, name: str = "document.pdf"):
+        """The PDF is stored and the project opens at once (the PDF can be read on screen); the text and pictures are read
+        in the background (`preparing` in the summary tells how far, `POST .../prepare/cancel` stops it)."""
         data = await request.body()
         if not data.startswith(b"%PDF"):
             raise HTTPException(400, "不是有效的 PDF 檔")
         pid = slugify(name)
         base, i = pid, 2
-        while pid in list_projects(root):
+        while pid in list_projects(root) or pid in projects:
             pid, i = f"{base}-{i}", i + 1
         try:
-            projects[pid] = await asyncio.to_thread(Project.create, root, pid, data, Path(name).stem)
+            proj = await asyncio.to_thread(Project.begin, root, pid, data, Path(name).stem)
         except Exception as e:  # noqa: BLE001
             raise HTTPException(400, f"無法解析 PDF：{e}") from e
-        return projects[pid].summary()
+        projects[pid] = proj
+
+        def work() -> None:
+            try:
+                proj.prepare(isolated=True)  # in another process: reading a big book must not slow the window down
+            except Cancelled:
+                proj.discard()
+                projects.pop(pid, None)
+            except Exception as e:  # noqa: BLE001
+                proj.discard()
+                with proj.lock:
+                    proj.prepare_error = f"無法解析 PDF：{e}"
+                    proj.preparing = None
+                    proj.version += 1
+
+        threading.Thread(target=work, name=f"prepare-{pid}", daemon=True).start()
+        return proj.summary()
+
+    @app.post("/api/projects/{pid}/prepare/cancel")
+    def prepare_cancel(pid: str):
+        p = get(pid)
+        p.cancel_prepare()
+        return {"ok": True}
 
     @app.post("/api/projects/import")
     async def project_import(request: Request):
@@ -236,6 +277,7 @@ def create_app(
 
     @app.get("/api/projects/{pid}/archive")
     async def project_archive(pid: str):
+        ready(get(pid))
         return Response(await asyncio.to_thread(archive.pack, get(pid)), media_type="application/zip")
 
     @app.delete("/api/projects/{pid}")
@@ -243,6 +285,10 @@ def create_app(
         p = get(pid)
         if p.running:
             raise HTTPException(409, "翻譯進行中，請先停止再移除")
+        if p.preparing or p.prepare_error:  # never finished: nothing of it is on disk (the reader removes it)
+            p.cancel_prepare()
+            projects.pop(pid, None)
+            return {"deleted": pid}
         with p.lock:
             try:
                 archive.delete(root, pid)
@@ -264,9 +310,9 @@ def create_app(
     @app.get("/api/projects/{pid}/adoc")
     def project_adoc(pid: str):
         p = get(pid)
-        return PlainTextResponse(
-            (p.dir / f"{pid}.adoc").read_text(encoding="utf-8"), headers={"X-Version": str(p.version)}
-        )
+        # (while the PDF is still being read nothing is saved yet: the pages have no translation)
+        text = adoc.assemble(p.state) if p.preparing else (p.dir / f"{pid}.adoc").read_text(encoding="utf-8")
+        return PlainTextResponse(text, headers={"X-Version": str(p.version)})
 
     @app.get("/api/projects/{pid}/images/{name}")
     def project_image(pid: str, name: str):
@@ -315,6 +361,7 @@ def create_app(
     def project_adoc_bundle(pid: str):
         """The .adoc plus its images/ folder as a zip (an .adoc alone would lose its pictures)."""
         p = get(pid)
+        ready(p)
         buf = io.BytesIO()
         with p.lock, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(p.dir / f"{pid}.adoc", f"{pid}.adoc")
@@ -342,6 +389,7 @@ def create_app(
     @app.post("/api/projects/{pid}/translate")
     async def translate(pid: str, body: dict | None = None):
         p = get(pid)
+        ready(p)
         if p.running:
             raise HTTPException(409, "翻譯進行中")
         which = (body or {}).get("pages", "pending")
@@ -360,9 +408,27 @@ def create_app(
             raise HTTPException(404, "沒有這一頁")
         return {"n": n, "text": p.page_text(n)}
 
+    @app.get("/api/projects/{pid}/pages/{n}/find")
+    def page_find(pid: str, n: int, q: list[str] = Query(default=[])):
+        """Where the given words are on page `n` of the PDF, as fractions of the page (x, y, w, h), for highlighting."""
+        p = get(pid)
+        if not 1 <= n <= len(p.pages):
+            raise HTTPException(404, "沒有這一頁")
+        boxes = []
+        with pymupdf.open(p.pdf_path) as doc:
+            page = doc[n - 1]
+            rect, rot = page.rect, page.rotation_matrix
+            for word in dict.fromkeys(w.strip() for w in q[:12] if len(w.strip()) >= 2):
+                for r in page.search_for(word):
+                    r = pymupdf.Rect(r) * rot
+                    boxes.append({"x": (r.x0 - rect.x0) / rect.width, "y": (r.y0 - rect.y0) / rect.height,
+                                  "w": r.width / rect.width, "h": r.height / rect.height})
+        return boxes[:200]
+
     @app.put("/api/projects/{pid}/pages/{n}")
     def page_put(pid: str, n: int, body: dict):
         p = get(pid)
+        ready(p)
         if not 1 <= n <= len(p.pages):
             raise HTTPException(404, "沒有這一頁")
         if p.running:
@@ -374,6 +440,7 @@ def create_app(
     async def figure_add(pid: str, n: int, body: dict):
         """The user framed a figure on the page: `rect` = [x0, y0, x1, y1] as shares of the page (0..1, top left origin)."""
         p = get(pid)
+        ready(p)
         if not 1 <= n <= len(p.pages):
             raise HTTPException(404, "沒有這一頁")
         try:
@@ -385,6 +452,7 @@ def create_app(
     @app.delete("/api/projects/{pid}/pages/{n}/figures/{name}")
     def figure_delete(pid: str, n: int, name: str):
         p = get(pid)
+        ready(p)
         if not 1 <= n <= len(p.pages):
             raise HTTPException(404, "沒有這一頁")
         try:
@@ -397,6 +465,7 @@ def create_app(
     def figure_move(pid: str, n: int, name: str, body: dict):
         """Move a figure of the translation up (`delta` < 0) or down by one block."""
         p = get(pid)
+        ready(p)
         if not 1 <= n <= len(p.pages):
             raise HTTPException(404, "沒有這一頁")
         try:
@@ -413,6 +482,7 @@ def create_app(
     @app.put("/api/projects/{pid}/glossary")
     def glossary_put(pid: str, terms: list[dict]):
         p = get(pid)
+        ready(p)
         if p.running:
             raise HTTPException(409, "翻譯進行中，請稍後再修改術語表")
         stale = p.update_glossary(terms)

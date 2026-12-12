@@ -27,3 +27,11 @@ def test_api_flow(sample_pdf, tmp_path):
     assert g["stale"] == [2]
     assert c.get("/vendor/pdf.min.mjs").headers["content-type"].startswith("text/javascript")
     assert c.get("/").status_code == 200
+
+def test_find_returns_the_boxes_of_a_word_on_a_pdf_page(sample_pdf, tmp_path):
+    c = TestClient(create_app(tmp_path / "o"))
+    pid = c.put("/api/projects?name=s.pdf", content=sample_pdf.read_bytes()).json()["id"]
+    boxes = c.get(f"/api/projects/{pid}/pages/2/find", params={"q": ["Kubernetes", "no such word"]}).json()
+    assert boxes and all(0 <= b["x"] <= 1 and 0 <= b["y"] <= 1 and b["w"] > 0 and b["h"] > 0 for b in boxes)
+    assert c.get(f"/api/projects/{pid}/pages/1/find", params={"q": ["Kubernetes"]}).json() == []
+    assert c.get(f"/api/projects/{pid}/pages/99/find", params={"q": ["x"]}).status_code == 404

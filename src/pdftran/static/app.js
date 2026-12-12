@@ -93,6 +93,7 @@ function setBtn(id, icon, tip) {
   if (icon) b.querySelector("use").setAttribute("href", "#i-" + icon);
   const l = b.querySelector(".mi-lbl");
   if (l) l.textContent = tip; // shown instead of the tooltip when the button lives in a panel
+  if (typeof addKeyHint === "function") addKeyHint(id);
 }
 /** Menu labels of the buttons that sit in a panel = their tooltips. */
 const syncMenuLabels = () => document.querySelectorAll(".ib .mi-lbl").forEach((l) => { l.textContent = l.parentElement.dataset.tip || ""; });
@@ -134,13 +135,13 @@ $("upload").onchange = async (e) => {
 };
 async function uploadPdf(f) {
   say(t("uploading"), "busy");
-  const done = showWait(t("uploading"));
+  const done = showWait(t("uploading")); // only while the file goes to the program; reading it goes on in the background, see #preparing
   try {
     const r = await api(`/api/projects?name=${encodeURIComponent(f.name)}`, { method: "PUT", body: f });
     const s = await r.json();
     await refreshProjects(s.id);
-    await openProject(s.id);
-    say(t("opened", { name: f.name, n: s.pages.length }), "ok");
+    await openProject(s.id); // the PDF is on screen now; its text and pictures are still being read
+    if (!s.preparing) say(t("opened", { name: f.name, n: s.pages.length }), "ok");
   } catch (err) { say(err.message); } finally { done(); }
 }
 
@@ -206,6 +207,7 @@ $("btn-proj-delete").onclick = async () => {
 function closeProject() {
   if (es) es.close();
   es = null; pid = null; info = null; pdf = null;
+  $("preparing").hidden = true; // (the reading card belongs to the project that was open)
   $("holder").append($("tools"), $("pager"), $("fontctl"), $("zoomctl"), $("btn-export")); // rescue them before the header is wiped
   rows.innerHTML = '<div class="empty" data-i18n="empty_open"></div>';
   applyStaticI18n();
@@ -217,17 +219,31 @@ function closeProject() {
   say("");
 }
 
+const mark = (name) => performance.mark("open:" + name); // (timings of opening a project: performance.getEntriesByType("mark"))
 async function openProject(id) {
+  mark("start");
+  savePref({ last_project: id }); // remembered for the next start
   if (es) es.close();
   pid = id;
+  // the PDF and the translation are asked for at once with the summary (one after the other they add up)
+  const docTask = pdfjsLib.getDocument({ url: `/api/projects/${id}/pdf` }).promise;
+  const adocTask = api(`/api/projects/${id}/adoc`).then((r) => r.text());
+  docTask.catch(() => {}); adocTask.catch(() => {});
   info = await (await api(`/api/projects/${id}`)).json();
   $("btn-proj-export").disabled = false;
   $("btn-proj-delete").disabled = info.running;
   lastVersion = -1;
-  pdf = await pdfjsLib.getDocument({ url: `/api/projects/${id}/pdf` }).promise;
+  wasPreparing = !!info.preparing;
+  mark("summary");
   $("btn-gloss").disabled = false;
+  pdf = await docTask;
+  mark("document");
   await buildRows();
-  await reloadAdoc();
+  mark("rows");
+  await attachPdf();
+  mark("pdf");
+  await reloadAdoc(await adocTask);
+  mark("adoc");
   applyStatus(info);
   updatePager();
   es = new EventSource(`/api/projects/${id}/events`);
@@ -255,10 +271,9 @@ async function buildRows() {
     for (const en of entries) if (en.isIntersecting) renderPdfPage(en.target);
   }, { root: rows, rootMargin: "600px 0px" });
 
-  const pdfPages = await Promise.all(info.pages.map((p) => pdf.getPage(p.n))); // (one after the other, 372 pages take seconds)
   if (viewObserver) viewObserver.disconnect();
   viewObserver = new IntersectionObserver((entries) => { // the translation of a page is only converted to HTML once it is near the window
-    for (const en of entries) { en.target._near = en.isIntersecting; if (en.isIntersecting) renderView(en.target); }
+    for (const en of entries) { en.target._near = en.isIntersecting; if (en.isIntersecting) { renderView(en.target); flushSourceMarks(+en.target.dataset.page); } }
   }, { root: rows, rootMargin: "800px 0px" });
 
   for (const p of info.pages) {
@@ -272,11 +287,14 @@ async function buildRows() {
     pdfDiv.className = "pdf-page";
     pdfDiv.dataset.page = p.n;
     pdfDiv.innerHTML = `<span class="page-label" data-n="${p.n}">${t("page_label", { n: p.n })}</span>` + busyHtml();
-    pdfDiv._page = pdfPages[p.n - 1];
+    pdfDiv._n = p.n;
     const layer = document.createElement("div"); // frames of the figures marked by hand; takes the mouse in figure mode
     layer.className = "mfig-layer";
     pdfDiv.appendChild(layer);
     pdfDiv._layer = layer;
+    pdfDiv._why = document.createElement("div"); // marker-pen boxes over the words a "needs retranslation" reason names
+    pdfDiv._why.className = "why-layer";
+    pdfDiv.appendChild(pdfDiv._why);
     attachFigureDraw(layer, p.n);
     src.appendChild(pdfDiv);
 
@@ -284,7 +302,7 @@ async function buildRows() {
     sec.className = "cell tr-page";
     sec.dataset.page = p.n;
     sec.innerHTML = `<div class="tr-inner"><div class="tr-head">
-      <span class="badge"></span><span class="badge edited" hidden data-i18n="badge_edited" data-i18n-attr="title:badge_edited_tip"></span>
+      <span class="bwrap"><span class="badge" tabindex="0"></span><div class="why-pop" role="tooltip"></div></span><span class="badge edited" hidden data-i18n="badge_edited" data-i18n-attr="title:badge_edited_tip"></span>
       <span class="actions view-actions"><button class="edit" data-i18n="edit" data-i18n-attr="title:edit_tip"></button>
         <button class="redo" data-i18n="redo" data-i18n-attr="title:redo_tip"></button></span>
       <span class="actions edit-actions">
@@ -319,36 +337,55 @@ async function buildRows() {
     rowEls.push(row); pdfCells.push(pdfDiv); rightSections.push(sec);
   }
   applyStaticI18n(); // the page cards and the header were written as empty templates
+}
+
+/** Hand the loaded PDF to the rows. Asking pdf.js for all 1220 pages of a book takes seconds, and each page would have
+ * to be measured: the first page's size is used for every row at first, and a page is fetched (and its row corrected if
+ * it is a different size) when it comes near the window, see renderPdfPage. */
+async function attachPdf() {
+  const base = (await pdf.getPage(1)).getViewport({ scale: 1 });
+  for (const div of pdfCells) { div._doc = pdf; div._base = { w: base.width, h: base.height }; }
   sizePdfCells();
+  for (const div of pdfCells) renderObserver.observe(div);
 }
 
 /** (Re)compute PDF canvas sizes from the current column width and re-render lazily. */
+function fitPdfCell(div, width) {
+  div._scale = width / div._base.w;
+  div.style.width = width + "px";
+  div.style.height = div._base.h * div._scale + "px";
+  div.closest(".row").style.setProperty("--row-h", div.style.height); // what an unlaid-out row stands for (see .row in the style sheet)
+}
 function sizePdfCells() {
-  if (!pdfCells.length) return;
+  if (!pdfCells.length || !pdfCells[0]._base) return; // (no PDF yet)
   const width = pdfCells[0].parentElement.clientWidth;
   for (const div of pdfCells) {
-    const base = div._page.getViewport({ scale: 1 });
-    div._scale = width / base.width;
-    const vp = div._page.getViewport({ scale: div._scale });
-    div.style.width = vp.width + "px";
-    div.style.height = vp.height + "px";
-    div._rendered = false;
-    div.querySelector("canvas")?.remove();
-    renderObserver.unobserve(div);
-    renderObserver.observe(div);
+    fitPdfCell(div, width);
+    if (div._rendered) { // drawn at the old size: draw it again (a page that was never drawn is drawn when it comes near)
+      div._rendered = false;
+      div.querySelector("canvas")?.remove();
+      renderObserver.unobserve(div);
+      renderObserver.observe(div);
+    }
   }
 }
 
 async function renderPdfPage(div) {
   if (div._rendered) return;
   div._rendered = true;
+  const doc = div._doc;
+  const page = div._page ??= await doc.getPage(div._n);
+  const view = page.getViewport({ scale: 1 });
+  if (Math.abs(view.width - div._base.w) > 0.5 || Math.abs(view.height - div._base.h) > 0.5) { // not the size of page 1
+    div._base = { w: view.width, h: view.height };
+    fitPdfCell(div, div.parentElement.clientWidth);
+  }
   const dpr = window.devicePixelRatio || 1;
-  const scale = div._scale;
-  const vp = div._page.getViewport({ scale: scale * dpr });
+  const vp = page.getViewport({ scale: div._scale * dpr });
   const canvas = document.createElement("canvas");
   canvas.width = vp.width; canvas.height = vp.height;
   div.prepend(canvas);
-  await div._page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
+  await page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
 }
 
 // ---------------------------------------------------------------- figures marked by hand
@@ -504,10 +541,69 @@ function renderView(sec) {
   const view = sec.querySelector(".view");
   if (sec._src) view.innerHTML = adocToHtml(sec._src);
   else view.innerHTML = `<div class="placeholder" data-i18n="placeholder">${t("placeholder")}</div>`;
+  markView(sec);
 }
-async function reloadAdoc() {
+
+/** The same words on the PDF page: the backend finds where they are, only for pages near the window. */
+function markSource(n, terms) {
+  const cell = pdfCells[n - 1];
+  if (!cell?._why) return;
+  cell._why.replaceChildren();
+  cell._whyTerms = terms;
+  cell._whyDone = false;
+  if (rightSections[n - 1]?._near) flushSourceMarks(n);
+}
+async function flushSourceMarks(n) {
+  const cell = pdfCells[n - 1];
+  if (!cell?._why || cell._whyDone || !cell._whyTerms?.length) return;
+  cell._whyDone = true;
+  const terms = cell._whyTerms, id = pid;
+  try {
+    const boxes = await (await api(`/api/projects/${id}/pages/${n}/find?` + terms.map((w) => "q=" + encodeURIComponent(w)).join("&"))).json();
+    if (pid !== id || cell._whyTerms !== terms) return; // another project / another reason came in meanwhile
+    for (const b of boxes) {
+      const d = document.createElement("div");
+      d.className = "why-box";
+      d.style.cssText = `left:${b.x * 100}%;top:${b.y * 100}%;width:${b.w * 100}%;height:${b.h * 100}%`;
+      cell._why.appendChild(d);
+    }
+  } catch { cell._whyDone = false; }
+}
+/** Highlight (marker pen) the words that a page's "needs retranslation" reason names: sec._marks, filled from the status. */
+function markView(sec) {
+  const view = sec.querySelector(".view");
+  view.querySelectorAll("mark.why-mark").forEach((m) => m.replaceWith(document.createTextNode(m.textContent)));
+  view.normalize();
+  const words = [...new Set(sec._marks || [])].filter((w) => w.trim().length >= 2).sort((a, b) => b.length - a.length);
+  if (!words.length) return;
+  const rx = new RegExp(words.map((w) => {
+    const e = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return (/^[A-Za-z0-9]/.test(w) ? "(?<![A-Za-z0-9])" : "") + e + (/[A-Za-z0-9]$/.test(w) ? "(?![A-Za-z0-9])" : "");
+  }).join("|"), "gi");
+  const walker = document.createTreeWalker(view, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) => (n.parentElement.closest("pre, .mathwrap, svg, mark") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  const nodes = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n);
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    rx.lastIndex = 0;
+    let last = 0, m, frag = null;
+    while ((m = rx.exec(text))) {
+      frag ??= document.createDocumentFragment();
+      frag.append(text.slice(last, m.index));
+      const mk = document.createElement("mark");
+      mk.className = "why-mark";
+      mk.textContent = m[0];
+      frag.append(mk);
+      last = m.index + m[0].length;
+    }
+    if (frag) { frag.append(text.slice(last)); node.replaceWith(frag); }
+  }
+}
+async function reloadAdoc(fetched) {
   if (!pid) return;
-  const text = await (await api(`/api/projects/${pid}/adoc`)).text();
+  const text = fetched ?? await (await api(`/api/projects/${pid}/adoc`)).text();
   const parts = text.split(/^\/\/ @page (\d+)\s*$/m); // [header, n, body, n, body ...]
   const byPage = {};
   for (let i = 1; i < parts.length; i += 2) byPage[+parts[i]] = parts[i + 1].trim();
@@ -515,6 +611,7 @@ async function reloadAdoc() {
     sec._src = byPage[+sec.dataset.page] ?? "";
     renderView(sec);
   }
+
 }
 
 // ---------------------------------------------------------------- editing a page (graphical blocks | AsciiDoc source)
@@ -626,9 +723,84 @@ document.addEventListener("keydown", (e) => {
   else if (e.key === "End") { e.preventDefault(); goPage(rowEls.length); }
 });
 
+// ---------------------------------------------------------------- keyboard shortcuts (codes, so the IME / layout does not matter)
+// Windows / Linux: Alt + letter, Ctrl + / Ctrl − for the text size. macOS: Command + letter (Option + letter types symbols), Command + / −.
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const ALT_KEYS = { KeyO: "upload", KeyR: "run", KeyT: "btn-stale", KeyG: "btn-gloss", KeyE: "btn-export", KeyI: "btn-images",
+  KeyF: "btn-figure", KeyK: "btn-settings", KeyP: "project", KeyN: "pg-input", KeyD: "edit-page" };
+if (MAC) ALT_KEYS.Comma = "btn-settings"; // the Mac way to open settings
+/** The shortcut shown after a button's tooltip: element id -> letter ("+" / "−" with the text-size modifier). */
+const KEY_HINTS = { upload: "O", "btn-run": "R", "btn-stop": "R", "btn-stale": "T", "btn-gloss": "G", "btn-export": "E",
+  "btn-images": "I", "btn-figure": "F", "btn-settings": MAC ? "," : "K", project: "P", "pg-input": "N", "fs-up": "+", "fs-down": "−" };
+const hintText = (id) => { const k = KEY_HINTS[id]; return (id.startsWith("fs-") ? (MAC ? "⌘" : "Ctrl+") : (MAC ? "⌘" : "Alt+")) + k; };
+/** Append the shortcut to the tooltip (and the menu label) of a button; safe to call again. */
+function addKeyHint(id) {
+  const el = $(id);
+  const host = id === "upload" ? el?.parentElement : el;
+  if (!host || !KEY_HINTS[id]) return;
+  const hint = hintText(id);
+  const attr = id === "pg-input" ? "title" : id === "project" ? "aria-label" : "data-tip";
+  const cur = host.getAttribute(attr) || "";
+  if (cur && !cur.endsWith(` (${hint})`)) host.setAttribute(attr, `${cur} (${hint})`);
+  const k = KEY_HINTS[id];
+  host.setAttribute("aria-keyshortcuts", (id.startsWith("fs-") ? (MAC ? "Meta+" : "Control+") : (MAC ? "Meta+" : "Alt+")) + (k === "+" ? "Plus" : k === "−" ? "Minus" : k === "," ? "Comma" : k));
+  const l = host.querySelector?.(".mi-lbl");
+  if (l && host.dataset.tip) l.textContent = host.dataset.tip;
+}
+function addKeyHints() { Object.keys(KEY_HINTS).forEach(addKeyHint); addAccessKeys(); }
+const press = (id) => { const b = $(id); if (b && !b.disabled && !b.hidden) b.click(); };
+
+// Access keys (Windows / Linux only, macOS has no such convention): Alt + the underlined letter of a dialog button.
+const ACCESS = { "gloss-add": "A", "gloss-cancel": "C", "gloss-save": "S", "set-clear": "R", "set-cancel": "C", "set-save": "S",
+  "export-pdf": "P", "export-epub": "E", "export-adoc": "A", "export-images": "I", "export-math": "M", "export-cancel": "C" };
+function addAccessKeys() {
+  if (MAC) return;
+  for (const [id, key] of Object.entries(ACCESS)) {
+    const b = $(id);
+    if (!b) continue;
+    b.accessKey = key.toLowerCase();
+    const label = b.querySelector("strong") || b; // the export choices keep their description in a second element
+    const text = label.textContent;
+    const i = text.indexOf(key) >= 0 ? text.indexOf(key) : text.toLowerCase().indexOf(key.toLowerCase());
+    const esc = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const latin = /^[\x00-\x7f]*$/.test(text) || (i >= 0 && /[A-Za-z]/.test(text[i]));
+    if (latin && i >= 0) label.innerHTML = esc(text.slice(0, i)) + "<u>" + esc(text[i]) + "</u>" + esc(text.slice(i + 1));
+    else label.innerHTML = esc(text) + "(<u>" + key + "</u>)"; // Chinese labels: the letter in brackets, like (S)
+  }
+}
+document.addEventListener("keydown", (e) => {
+  if (e.isComposing || (e.repeat && !e.ctrlKey && !e.metaKey)) return;
+  if (document.querySelector("dialog[open]")) return; // a dialog has its own keys (Esc closes it, access keys work)
+  const letterMod = MAC ? e.metaKey && !e.ctrlKey && !e.altKey : e.altKey && !e.ctrlKey && !e.metaKey;
+  const sizeMod = MAC ? e.metaKey && !e.ctrlKey && !e.altKey : e.ctrlKey && !e.altKey && !e.metaKey;
+  if (sizeMod && !e.target.closest("textarea, .gedit, [contenteditable]")) { // text size
+    if (e.key === "=" || e.key === "+") { e.preventDefault(); press("fs-up"); return; }
+    if (e.key === "-" || e.key === "_") { e.preventDefault(); press("fs-down"); return; }
+  }
+  if (!letterMod) return;
+  const what = ALT_KEYS[e.code];
+  if (!what) return;
+  e.preventDefault();
+  const sec = () => rightSections[currentPage() - 1];
+  if (what === "upload") $("upload").click();
+  else if (what === "run") {
+    if (e.shiftKey) { const b = sec()?.querySelector(".redo"); if (b && !b.disabled) b.click(); } // with Shift: this page again
+    else if (!$("btn-stop").hidden) press("btn-stop"); else press("btn-run");
+  } else if (what === "edit-page") { const b = sec()?.querySelector(".edit"); if (b && !b.disabled) b.click(); }
+  else if (what === "project") { $("project").focus(); try { $("project").showPicker?.(); } catch {} }
+  else if (what === "pg-input") { if (!$("pager").hidden) $("pg-input").focus(); }
+  else press(what);
+});
+
 // ---------------------------------------------------------------- status / events
 let statusOwns = false; // the status bar currently shows a message applyStatus put there
 function applyStatus(s) {
+  const prep = s.preparing; // the PDF is open but its text and pictures are still being read
+  $("preparing").hidden = !prep;
+  if (prep) {
+    $("prep-text").textContent = t("preparing", { pct: prep.pct, n: prep.pages });
+    $("prep-fill").style.width = prep.pct + "%";
+  }
   const stale = s.pages.filter((p) => p.status === "stale");
   const done = s.pages.filter((p) => p.status === "done").length + stale.length; // stale pages still have a translation
   const total = s.pages.length;
@@ -645,19 +817,41 @@ function applyStatus(s) {
     b.textContent = statusLabel(p.status);
     b.className = "badge " + p.status;
     b.title = p.error || "";
-    sec.querySelector(".redo").disabled = s.running || isEditing(sec);
-    sec.querySelector(".edit").disabled = s.running;
-    sec.querySelector(".save").disabled = s.running;
+    const key = p.status === "stale" ? JSON.stringify((p.why || []).map((w) => [w.terms, w.old])) : "";
+    if (sec._markKey !== key) {  // the reason changed: highlight the words it names
+      sec._markKey = key;
+      sec._marks = p.status === "stale" ? (p.why || []).flatMap((w) => [...(w.terms || []), ...(w.old || [])]) : [];
+      if (sec._shown !== undefined && !isEditing(sec)) markView(sec);
+      markSource(p.n, p.status === "stale" ? (p.why || []).flatMap((w) => w.terms || []) : []);
+    }
+    const why = b.nextElementSibling;
+    why.replaceChildren();
+    b.parentElement.classList.toggle("has-why", p.status === "stale");
+    if (p.status === "stale") {
+      const h = document.createElement("b"); h.textContent = t("why_title"); why.append(h);
+      const ul = document.createElement("ul");
+      for (const w of p.why?.length ? p.why : [{ k: "unknown" }]) {
+        const li = document.createElement("li");
+        li.textContent = t("why_" + w.k, { page: w.page, terms: (w.terms || []).join(t("why_sep")) });
+        ul.append(li);
+      }
+      why.append(ul);
+    }
+    sec.querySelector(".redo").disabled = s.running || !!prep || isEditing(sec);
+    sec.querySelector(".edit").disabled = s.running || !!prep;
+    sec.querySelector(".save").disabled = s.running || !!prep;
     sec.querySelector(".badge.edited").hidden = !p.edited;
   }
   const err = s.pages.find((p) => p.status === "error");
   // the status bar follows the run: error > progress; once it is over the owner clears its own message
   if (err) { say(t("page_failed", { n: err.n, err: serverMsg(err.error) }), "err"); statusOwns = true; }
+  else if (prep) { say(t("preparing", { pct: prep.pct, n: prep.pages }), "busy"); statusOwns = true; }
   else if (s.running) { say(cur ? t("running_page_n", { n: cur.n, done, total }) : t("running"), "busy"); statusOwns = true; }
   else if (statusOwns && !starting) { statusOwns = false; say(""); }
   else refreshIdle();
   $("btn-run").hidden = s.running;
-  $("btn-run").disabled = starting;
+  $("btn-run").disabled = starting || !!prep;
+  $("btn-proj-export").disabled = !!prep;
   $("btn-stop").hidden = !s.running;
   const remaining = s.pages.filter((p) => ["pending", "error"].includes(p.status)).length;
   // the top-bar buttons are icon-only: the label lives in the tooltip (data-tip)
@@ -668,19 +862,42 @@ function applyStatus(s) {
   $("btn-stale").hidden = !stale.length || s.running;
   setBtn("btn-stale", null, t("stale_tip_n", { n: stale.length }));
   $("stale-count").textContent = stale.length;
-  $("btn-gloss").disabled = s.running;
-  $("btn-figure").disabled = s.running || !pid; // marking changes the page's source: not while it is being translated
+  $("btn-gloss").disabled = s.running || !!prep;
+  $("btn-figure").disabled = s.running || !!prep || !pid; // marking changes the page's source: not while it is being translated
   if (s.running && figureMode) setFigureMode(false);
   paintFigures(s);
-  $("btn-proj-delete").disabled = s.running; // a running translation must be stopped first
+  $("btn-proj-delete").disabled = s.running || !!prep; // a running translation must be stopped first (reading a PDF is cancelled with its own button)
   // export only once everything is translated (pages made stale by a glossary edit still have their translation)
   const allDone = s.pages.length > 0 && s.pages.every((p) => ["done", "stale"].includes(p.status));
   $("btn-export").disabled = s.running || !allDone;
   setBtn("btn-export", null, t(allDone || s.running ? "export_tip" : "export_tip_wait"));
 }
 
-let wasRunning = false;
+let wasRunning = false, wasPreparing = false;
+async function stopPreparing(message, kind) { // leave a project that will not be finished (cancelled / unreadable)
+  const id = pid;
+  wasPreparing = false;
+  closeProject();
+  await api(`/api/projects/${id}`, { method: "DELETE" }).catch(() => {});
+  await refreshProjects();
+  say(message, kind);
+}
+$("prep-cancel").onclick = async () => {
+  $("prep-cancel").disabled = true;
+  await api(`/api/projects/${pid}/prepare/cancel`, { method: "POST" }).catch(() => {});
+  $("prep-cancel").disabled = false;
+  await stopPreparing(t("upload_cancelled"), "info");
+};
 function onEvent(s) {
+  if (s.prepare_error) { stopPreparing(serverMsg(s.prepare_error), "err"); return; }
+  const justPrepared = wasPreparing && !s.preparing; // reading the PDF has just finished
+  wasPreparing = !!s.preparing;
+  if (justPrepared) {
+    refreshProjects(pid);
+    const sk = s.skipped || {}, skipped = (sk.small || 0) + (sk.inline || 0) + (sk.repeated || 0);
+    say(skipped ? t("skipped_images", { n: skipped, small: sk.small || 0, inline: sk.inline || 0, repeated: sk.repeated || 0 }) : t("opened", { name: projTitle() + ".pdf", n: s.pages.length }), skipped ? "info" : "ok");
+    statusOwns = false;
+  }
   if (starting && !s.running && postDoneAt && Date.now() - postDoneAt > 3000) setStarting(false); // a very short run we never saw
   const justFinished = wasRunning && !s.running;
   if (justFinished) refreshProjects(pid);
@@ -695,6 +912,7 @@ function onEvent(s) {
   }
   if (s.version !== lastVersion) {
     lastVersion = s.version;
+    if (s.preparing) return; // (the progress reports are not changes of the translation)
     clearTimeout(reloadTimer);
     reloadTimer = setTimeout(async () => {
       await reloadAdoc();
@@ -1002,6 +1220,7 @@ $("btn-gloss").onclick = async () => {
   dlg.showModal();
 };
 $("gloss-add").onclick = () => dlg.querySelector("tbody").appendChild(glossRow());
+dlg.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("gloss-save").click(); } }); // Ctrl+Enter saves the glossary
 $("gloss-cancel").onclick = () => dlg.close();
 $("gloss-save").onclick = async () => {
   const terms = [...dlg.querySelectorAll("tbody tr")].map((tr) => ({
@@ -1083,6 +1302,8 @@ $("btn-images").onclick = async () => {
 
 async function loadSettings() {
   settings = await (await api("/api/settings")).json();
+  $("app-version").textContent = settings.version ? "PDFTran v" + settings.version : "";
+  $("app-version").hidden = !settings.version;
   showImages(!!settings.page_images);
   fontSize = settings.font_size || FS_DEFAULT;
   showFontSize(fontSize);
@@ -1155,7 +1376,6 @@ $("set-key").addEventListener("input", () => { // a pasted / typed key: look up 
 });
 
 function openSettings() {
-  $("set-version").textContent = settings.version ? "v" + settings.version : "";
   $("set-key").value = "";
   noModelList(settings.model);
   $("key-hint").textContent = t(settings.demo ? "hint_demo"
@@ -1241,7 +1461,8 @@ $("lang-btn").addEventListener("click", () => { const v = nextOf(LANG_ORDER, get
   await loadSettings();
   await refreshProjects();
   const opts = [...$("project").options].filter((o) => o.value);
-  if (opts.length) { $("project").value = opts[0].value; await openProject(opts[0].value); }
+  const last = opts.find((o) => o.value === settings.last_project) || opts[0]; // the project that was open when the app was closed
+  if (last) { $("project").value = last.value; await openProject(last.value); }
 })();
 
 

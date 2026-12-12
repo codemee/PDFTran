@@ -96,7 +96,16 @@ def test_i18n_dictionaries_have_the_same_keys_and_every_used_key_exists():
         used.add(m)
     for m in re.findall(r'data-i18n-attr="([^"]+)"', html + (STATIC / "app.js").read_text(encoding="utf-8")):
         used |= {pair.split(":")[1] for pair in m.split(";")}
-    used.discard("st_")  # built as "st_" + status\n    used |= {"st_" + s for s in ("pending", "running", "done", "stale", "error")}
+    used.discard("st_")  # built as "st_" + status
+    used |= {"st_" + s for s in ("pending", "running", "done", "stale", "error")}
+    used.discard("why_")  # built as "why_" + reason kind
+    used |= {"why_" + k for k in ("new_term", "edit_term", "context", "unknown")}
     assert used - kz == set(), used - kz
 
-
+def test_last_project_is_remembered_across_restarts(tmp_path, monkeypatch):
+    monkeypatch.setattr("pdftran.credentials.load_key", lambda: None)
+    c = TestClient(create_app(tmp_path))
+    assert c.get("/api/settings").json()["last_project"] is None
+    assert c.put("/api/settings", json={"last_project": "book"}).json()["last_project"] == "book"
+    assert TestClient(create_app(tmp_path)).get("/api/settings").json()["last_project"] == "book"
+    assert c.put("/api/settings", json={"last_project": ""}).json()["last_project"] is None

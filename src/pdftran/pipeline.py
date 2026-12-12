@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import multiprocessing
 import re
+import shutil
 import statistics
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -15,6 +18,7 @@ import pymupdf
 from . import adoc, glossary
 from .carry import body_size, find_tail, first_text
 from .extract import (
+    Cancelled,
     IMAGE_MARK, LABEL_MAX_CHARS, Paragraph, _raw_page, caption_number, extract_pages, figure_labels,
     normalize_caption_number, render_page_image, save_region,
 )
@@ -323,6 +327,24 @@ def edit_edge_paragraph(text: str, last: bool, replacement: str) -> tuple[str, b
     return "\n\n".join(blocks), True
 
 
+def _read_in_child(conn, pdf_path: str, images_dir: str) -> None:
+    """Runs in the child process of `Project._read_isolated`: read the PDF and send back the paragraphs."""
+    try:
+        skipped: dict = {}
+        last = [-1]
+
+        def progress(fraction: float) -> None:
+            if int(fraction * 100) != last[0]:  # once per percent
+                last[0] = int(fraction * 100)
+                conn.send(("progress", fraction))
+
+        conn.send(("done", extract_pages(pdf_path, images_dir, skipped, progress), skipped))
+    except BaseException as e:  # noqa: BLE001
+        conn.send(("error", f"{type(e).__name__}: {e}"))
+    finally:
+        conn.close()
+
+
 class Project:
     """One PDF + its translation state, stored in `<root>/<id>/`."""
 
@@ -335,24 +357,113 @@ class Project:
         self.running = False
         self.stop_flag = False
         self.state: dict = {}
+        self.preparing: dict | None = None  # {pct, pages} while the PDF is being read after it was opened
+        self.prepare_error: str | None = None
+        self.cancel = threading.Event()
 
     # ---- persistence -------------------------------------------------
     @classmethod
-    def create(cls, root: Path, project_id: str, pdf_bytes: bytes, source_name: str) -> "Project":
+    def begin(cls, root: Path, project_id: str, pdf_bytes: bytes, source_name: str) -> "Project":
+        """Make a project whose PDF can be shown at once; its text and pictures are read afterwards (`prepare`).
+
+        Until then its pages are empty placeholders, `preparing` tells how far the reading is, and nothing is written to
+        `state.json`, so a project that was never finished does not show up in the list after a restart."""
         proj = cls(root, project_id)
         proj.dir.mkdir(parents=True, exist_ok=True)
-        proj.pdf_path.write_bytes(pdf_bytes)
-        skipped: dict = {}
+        try:
+            proj.pdf_path.write_bytes(pdf_bytes)
+            with pymupdf.open(proj.pdf_path) as doc:
+                count = len(doc)
+            if not count:
+                raise ValueError("PDF 沒有任何頁面")
+        except BaseException:
+            shutil.rmtree(proj.dir, ignore_errors=True)
+            raise
         proj.state = {
-            "version": 1,
-            "images_version": IMAGES_VERSION,
-            "plan_version": PLAN_VERSION,
-            "source_name": source_name,
-            "pages": plan_pages(extract_pages(proj.pdf_path, proj.dir / "images", skipped)),
-            "glossary": [],
+            "version": 1, "images_version": IMAGES_VERSION, "plan_version": PLAN_VERSION, "source_name": source_name,
+            "pages": plan_pages([[] for _ in range(count)]), "glossary": [], "skipped_images": {},
         }
-        proj.state["skipped_images"] = skipped
-        proj.save()
+        proj.preparing = {"pct": 0, "pages": count}
+        return proj
+
+    def cancel_prepare(self) -> None:
+        self.cancel.set()
+
+    def discard(self) -> None:
+        """Remove what a project that is not finished left on disk."""
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _read_isolated(self, report: Callable[[float], None]) -> tuple[list[list[Paragraph]], dict]:
+        """`extract_pages` in a child process. PyMuPDF holds Python's global lock while it works, so in a thread a big book
+        (a minute or more) would starve the web server: the window would not even load its PDF. The child reports how far
+        it is over a pipe; cancelling ends it at once."""
+        ctx = multiprocessing.get_context("spawn")
+        parent, child = ctx.Pipe(duplex=False)
+        proc = ctx.Process(target=_read_in_child, args=(child, str(self.pdf_path), str(self.dir / "images")), daemon=True)
+        proc.start()
+        child.close()
+        try:
+            while True:
+                if self.cancel.is_set():
+                    raise Cancelled()
+                if not parent.poll(0.1):
+                    if not proc.is_alive() and not parent.poll(0):
+                        raise RuntimeError("讀取 PDF 的程序意外結束")
+                    continue
+                try:
+                    msg = parent.recv()
+                except EOFError as e:
+                    raise RuntimeError("讀取 PDF 的程序意外結束") from e
+                if msg[0] == "progress":
+                    report(msg[1])
+                elif msg[0] == "done":
+                    return msg[1], msg[2]
+                else:
+                    raise RuntimeError(msg[1])
+        finally:
+            if proc.is_alive():
+                proc.terminate()
+            proc.join(5)
+            parent.close()
+
+    def prepare(self, checkpoint: Callable[[float], None] | None = None, isolated: bool = False) -> None:
+        """Read the PDF's text and pictures (slow on a big book) and plan its pages. Raises `Cancelled` when `cancel_prepare`
+        was called (or when `checkpoint`, called between pages with how far it is, raises it); the caller removes the folder."""
+        last = [0.0]
+
+        def step(fraction: float) -> None:
+            if self.cancel.is_set():
+                raise Cancelled()
+            if checkpoint:
+                checkpoint(fraction)
+            if fraction - last[0] >= 0.01:  # (every percent: the page list is rebuilt for each report)
+                last[0] = fraction
+                with self.lock:
+                    self.preparing = {**(self.preparing or {}), "pct": int(fraction * 100)}
+                    self.version += 1
+
+        if isolated:
+            extracted, skipped = self._read_isolated(step)
+        else:
+            skipped = {}
+            extracted = extract_pages(self.pdf_path, self.dir / "images", skipped, step)
+        pages = plan_pages(extracted)
+        with self.lock:
+            self.state["pages"] = pages
+            self.state["skipped_images"] = skipped
+            self.preparing = None
+            self.save()
+
+    @classmethod
+    def create(cls, root: Path, project_id: str, pdf_bytes: bytes, source_name: str,
+               checkpoint: Callable[[float], None] | None = None) -> "Project":
+        """`begin` and `prepare` in one go (the command line, tests). A cancelled or unreadable PDF leaves no folder."""
+        proj = cls.begin(root, project_id, pdf_bytes, source_name)
+        try:
+            proj.prepare(checkpoint)
+        except BaseException:
+            proj.discard()
+            raise
         return proj
 
     @classmethod
@@ -372,6 +483,8 @@ class Project:
 
     def save(self) -> None:
         with self.lock:
+            if self.preparing:  # not finished: nothing may be kept yet
+                return
             (self.dir / STATE_FILE).write_text(json.dumps(self.state, ensure_ascii=False, indent=1), encoding="utf-8")
             (self.dir / "glossary.json").write_text(
                 json.dumps(self.state["glossary"], ensure_ascii=False, indent=1), encoding="utf-8"
@@ -617,6 +730,8 @@ class Project:
             "id": self.id,
             "source_name": self.state["source_name"],
             "running": self.running,
+            "preparing": dict(self.preparing) if self.preparing else None,
+            "prepare_error": self.prepare_error,
             "version": self.version,
             "images": sum(len(p.get("images", [])) for p in self.pages),
             "skipped": dict(self.state.get("skipped_images") or {}),
@@ -626,6 +741,7 @@ class Project:
                     "status": p["status"],
                     "error": p["error"],
                     "edited": bool(p.get("edited") or p.get("carry_edited")),
+                    "why": p.get("stale_why") or [] if p["status"] == "stale" else [],
                     "manual": [{"name": o["image"], "frac": o["frac"]} for o in p["own"] if o.get("manual")],
                 }
                 for p in self.pages
@@ -676,11 +792,13 @@ class Project:
             page["carry_translation"] = adoc.tidy(res.carry_translation) if page["carry_in"] and res.carry_translation else None
             page["edited"] = page["carry_edited"] = False  # machine output replaces manual edits
             page["status"] = "done"
+            page["stale_why"] = []
+            page["translated_at"] = round(time.time())
             added = glossary.merge_terms(self.state["glossary"], res.new_terms, n)
             if added:  # pages translated without these terms may have used other names for them
-                for q in glossary.inconsistent_pages(self.pages, added):
+                for q, hit in glossary.inconsistent_terms(self.pages, added).items():
                     if q != n and self.pages[q - 1]["status"] == "done":
-                        self.pages[q - 1]["status"] = "stale"
+                        _mark_stale(self.pages[q - 1], {"k": "new_term", "page": n, "terms": hit[:6]})
             self.save()
         # the next page was translated with this page's last paragraph as context: only a change there matters
         return adjusted or _last_block(page["translation"]) == old_tail
@@ -714,7 +832,7 @@ class Project:
                     if isinstance(which, list) and n < len(self.pages) and n + 1 not in which and not consistent:
                         nxt = self.pages[n]  # the end of its context (previous translation) changed
                         if nxt["status"] == "done":
-                            nxt["status"] = "stale"
+                            _mark_stale(nxt, {"k": "context", "page": n})
                             self.save()
                 except Exception as e:  # noqa: BLE001 - surface to UI, stop the run
                     with self.lock:
@@ -754,14 +872,26 @@ class Project:
     def update_glossary(self, new_terms: list[dict]) -> list[int]:
         """Apply a user-edited glossary; mark affected done pages stale. Returns their numbers."""
         with self.lock:
-            final, changed = glossary.apply_user_edit(self.state["glossary"], new_terms)
+            old = list(self.state["glossary"])
+            final, changed = glossary.apply_user_edit(old, new_terms)
             self.state["glossary"] = final
-            affected = glossary.affected_pages(self.pages, changed)
-            for n in affected:
+            names = {glossary._key(t["source"]): t["source"] for t in [*old, *final]}
+            was = {glossary._key(t["source"]): t["target"] for t in old}  # the names the pages were translated with
+            affected = glossary.affected_terms(self.pages, changed)
+            for n, keys in affected.items():
                 if self.pages[n - 1]["status"] == "done":
-                    self.pages[n - 1]["status"] = "stale"
+                    _mark_stale(self.pages[n - 1], {"k": "edit_term", "terms": [names.get(k, k) for k in keys][:6], "old": [was[k] for k in keys if was.get(k)][:6]})
             self.save()
             return [n for n in affected if self.pages[n - 1]["status"] == "stale"]
+
+
+def _mark_stale(page: dict, why: dict) -> None:
+    """Flag a translated page as needing a new translation and remember why (shown on its badge)."""
+    page["status"] = "stale"
+    reasons = page.setdefault("stale_why", [])
+    if why not in reasons:
+        reasons.append(why)
+        del reasons[:-6]
 
 
 def list_projects(root: Path) -> list[str]:

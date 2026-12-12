@@ -93,6 +93,31 @@ The font size applies to both the viewer and the graphical editor; headings scal
 
 **In a narrow window**: the project list's right edge lines up with the right edge of the PDF pane; when the project buttons after it (open, import, export, remove) do not fit, they move into a "»" panel next to the list. The minimum window width is 625 px.
 
+### Keyboard shortcuts
+
+Tooltips show the shortcut. Windows / Linux use **Alt**; on macOS **Alt** becomes **⌘** (**⌘,** opens settings; text size is **⌘+** / **⌘−**). While a dialog is open the shortcuts pause, and **Esc** closes it. The macOS shortcuts are not verified on a real Mac.
+
+**Access keys** (Windows / Linux only; macOS has no such convention, so none are added): the buttons of dialogs have an underlined letter (in the Chinese UI the letter in brackets, like 儲存(S)); press **Alt+letter** to run one, for example Save / Cancel / the export formats in the glossary, settings and export dialogs.
+
+| Shortcut | Action |
+|---|---|
+| **Alt+O** | Open a PDF |
+| **Alt+R** | Start / resume translating; stop while it runs |
+| **Alt+Shift+R** | Translate the current page again |
+| **Alt+D** | Edit the current page |
+| **Alt+T** | Retranslate the affected pages (only shown when some pages need it) |
+| **Alt+G** | Glossary |
+| **Alt+E** | Export |
+| **Alt+I** / **Alt+F** | Show pictures / mark a figure in the PDF |
+| **Alt+K** | Settings (API key) |
+| **Alt+P** | Switch project (focus the project list) |
+| **Alt+N** | Jump to the page box; type a number and press Enter |
+| **Ctrl++** / **Ctrl+−** | Larger / smaller translation text |
+| **PageUp / PageDown / Home / End** | Page through the book |
+| **Ctrl+S** | Save the page being edited |
+| **Ctrl+Enter** | Save, in the glossary dialog |
+
+"The current page" is the one shown in the page box.
 ### UI language and colour theme
 
 Same mechanism, icons and palette as the sibling project [TubeTran](https://github.com/codemee/tubetran): two **three-state buttons** in the "…" panel at the top right; each click goes to the next state and the icon shows the current one.
@@ -213,7 +238,7 @@ If the system is set to *reduce motion*, the scan line and the pulsing are turne
 
 | Step | Action |
 |---|---|
-| ① | Click **Open PDF** (the document-plus icon) in the toolbar and pick a file; or simply **drag the PDF into the window** (dragging in a project backup `.zip` imports the project) |
+| ① | Click **Open PDF** (the document-plus icon) in the toolbar and pick a file; or simply **drag the PDF into the window** (dragging in a project backup `.zip` imports the project); the PDF **can be browsed on the left at once** while its text and pictures are read in the background; a progress card at the bottom shows the percentage and has a **Cancel** button (it stops and removes the half-made project); translating and exporting wait until reading is done |
 | ② | Click **Start translating** (the play icon); finished pages appear on the right immediately |
 | ③ | Each PDF page and its translation form one row and scroll together; page with the **◀ ▶** buttons or **PageUp / PageDown** (**Home / End** for first/last); scrolling snaps to page tops |
 | ④ | Want to fix it yourself? Click **編輯** (Edit) on that page to open the graphical editor (below), **儲存** (Save, or Ctrl+S); **取消** discards |

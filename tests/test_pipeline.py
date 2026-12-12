@@ -67,6 +67,7 @@ def test_glossary_edit_marks_only_affected_pages_stale(sample_pdf, tmp_path):
     assert [t["source"] for t in gl] == ["Kubernetes"]
     stale = proj.update_glossary([{**gl[0], "target": "K8s 叢集"}])
     assert stale == [2]
+    assert proj.summary()["pages"][1]["why"] == [{"k": "edit_term", "terms": ["Kubernetes"], "old": ["Kubernetes 叢集"]}]
     assert proj.state["glossary"][0]["locked"] is True
     fake = Fake()
     proj.run(fake, "stale")
@@ -93,6 +94,7 @@ def test_single_page_retranslate_marks_next_stale_only_when_the_last_paragraph_c
     assert [p["status"] for p in proj.pages] == ["done", "done", "done"]
     proj.run(Other("譯1\n\n全新的結尾"), [1])
     assert [p["status"] for p in proj.pages] == ["done", "stale", "done"]
+    assert proj.summary()["pages"][1]["why"] == [{"k": "context", "page": 1}]
 
 
 def test_new_terms_mark_the_pages_translated_without_them_stale(sample_pdf, tmp_path):
@@ -108,6 +110,9 @@ def test_new_terms_mark_the_pages_translated_without_them_stale(sample_pdf, tmp_
 
     proj.run(Reports(), [3])
     assert [p["status"] for p in proj.pages] == ["done", "stale", "done"]
+    assert proj.summary()["pages"][1]["why"] == [{"k": "new_term", "page": 3, "terms": ["page boundary"]}]
+    proj.run(Fake(), "stale")  # translated again: the reason goes away
+    assert proj.summary()["pages"][1]["why"] == [] and proj.pages[1]["translated_at"] > 0
 
 
 def test_retranslating_a_page_sends_the_next_page_too(sample_pdf, tmp_path):

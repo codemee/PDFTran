@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from pdftran import export
 from pdftran.carry import is_incomplete
 from pdftran.extract import Paragraph, extract_pages
-from pdftran.pipeline import IMAGES_VERSION, Project, page_source_text, place_images, plan_pages
+from pdftran.pipeline import IMAGES_VERSION, Project, list_projects, page_source_text, place_images, plan_pages
 from pdftran.server import create_app
 from pdftran.translate import TranslationResult
 
@@ -902,3 +902,92 @@ def test_move_figure_refuses_while_translating(manual_project):
     proj.running = True
     with pytest.raises(ValueError, match="翻譯進行中"):
         proj.move_figure(2, "p002-m1.svg", -1)
+
+
+# ---------------------------------------------------------------- reading a PDF in the background, progress and cancelling
+def test_cancelling_the_reading_of_a_pdf_leaves_no_project(tmp_path, pdf_with_small_pictures):
+    from pdftran.extract import Cancelled
+
+    seen = []
+
+    def stop_on_third_page(fraction: float) -> None:
+        seen.append(fraction)
+        if len(seen) >= 3:
+            raise Cancelled()
+
+    root = tmp_path / "projects"
+    with pytest.raises(Cancelled):
+        Project.create(root, "x", pdf_with_small_pictures.read_bytes(), "x", stop_on_third_page)
+    assert len(seen) == 3 and seen == sorted(seen) and 0 <= seen[0] < seen[-1] < 1 and not (root / "x").exists()   # between pages, nothing left
+    assert Project.create(root, "y", pdf_with_small_pictures.read_bytes(), "y").pages     # without a checkpoint it still works
+
+
+def test_begin_shows_the_pdf_at_once_and_prepare_reports_progress(tmp_path, pdf_with_small_pictures):
+    root = tmp_path / "projects"
+    proj = Project.begin(root, "p", pdf_with_small_pictures.read_bytes(), "p")
+    assert proj.pdf_path.exists() and len(proj.pages) >= 1 and proj.summary()["preparing"]["pct"] == 0
+    assert all(pg["own"] == [] for pg in proj.pages) and list_projects(root) == []        # placeholders; not listed until finished
+    proj.save()
+    assert not (root / "p" / "state.json").exists()                                         # nothing is kept before it is finished
+    seen = []
+    proj.prepare(lambda f: seen.append(proj.summary()["preparing"]["pct"]))
+    assert proj.summary()["preparing"] is None and (root / "p" / "state.json").exists() and list_projects(root) == ["p"]
+    assert any(pg["own"] for pg in proj.pages) and seen == sorted(seen)
+    stopped = Project.begin(root, "q", pdf_with_small_pictures.read_bytes(), "q")
+    stopped.cancel_prepare()
+    from pdftran.extract import Cancelled
+    with pytest.raises(Cancelled):
+        stopped.prepare()
+
+
+def test_upload_api_opens_the_project_at_once_and_can_cancel(tmp_path, pdf_with_small_pictures, monkeypatch):
+    import time
+
+    client = TestClient(create_app(tmp_path / "data"))
+    data = pdf_with_small_pictures.read_bytes()
+    first = client.put("/api/projects?name=a.pdf", content=data).json()
+    assert first["id"] == "a" and len(first["pages"]) >= 1                               # the summary comes back without waiting for the reading
+    for _ in range(100):
+        s = client.get("/api/projects/a").json()
+        if not s["preparing"]:
+            break
+        time.sleep(0.05)
+    assert not s["preparing"] and s["prepare_error"] is None
+    assert [p["id"] for p in client.get("/api/projects").json()] == ["a"]
+    # a project that is still being read cannot be translated, and cancelling removes it
+    import pdftran.pipeline as pipeline
+
+    def slow_reading(path, images_dir=None, stats=None, checkpoint=None):  # a big book: keeps reading until it is told to stop
+        while True:
+            checkpoint(0.3)
+            time.sleep(0.02)
+
+    monkeypatch.setattr(pipeline, "extract_pages", slow_reading)
+    b = client.put("/api/projects?name=b.pdf", content=data, wait=False).json()
+    assert client.get("/api/projects/b").json()["preparing"] is not None
+    assert client.get("/api/projects/b/adoc").status_code == 200 and client.get("/api/projects/b/pdf").status_code == 200   # the page can open it
+    assert client.post("/api/projects/b/translate").status_code == 409 and client.get("/api/projects/b/archive").status_code == 409
+    assert client.post("/api/projects/b/prepare/cancel").json() == {"ok": True}
+    for _ in range(100):
+        if client.get("/api/projects/b").status_code == 404:
+            break
+        time.sleep(0.05)
+    assert client.get("/api/projects/b").status_code == 404 and not (tmp_path / "data" / "projects" / "b").exists()
+    assert client.put("/api/projects?name=c.pdf", content=b"not a pdf").status_code == 400
+
+
+def test_reading_in_a_child_process_gives_the_same_pages_and_can_be_stopped(tmp_path, pdf_with_small_pictures):
+    from pdftran.extract import Cancelled
+
+    data = pdf_with_small_pictures.read_bytes()
+    same = Project.create(tmp_path / "a", "p", data, "p")                     # in this process
+    proj = Project.begin(tmp_path / "b", "p", data, "p")
+    seen = []
+    proj.prepare(lambda f: seen.append(f), isolated=True)                      # in a child process (the app does this)
+    assert [pg["own"] for pg in proj.pages] == [pg["own"] for pg in same.pages]
+    assert proj.state["skipped_images"] == same.state["skipped_images"] and proj.preparing is None
+    assert (tmp_path / "b" / "p" / "state.json").exists()
+    stopped = Project.begin(tmp_path / "c", "p", data, "p")
+    stopped.cancel_prepare()
+    with pytest.raises(Cancelled):
+        stopped.prepare(isolated=True)

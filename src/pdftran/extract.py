@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
 
@@ -481,7 +482,8 @@ def _place_key(im: dict) -> tuple:
     return (im["xref"], round(x0 / REPEAT_GRID), round(y0 / REPEAT_GRID))
 
 
-def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict]], body: float, stats: dict | None = None) -> list[list[Picture]]:
+def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict]], body: float, stats: dict | None = None,
+                    checkpoint: Callable[[float], None] | None = None) -> list[list[Picture]]:
     """Save the pictures of every page; per page a list of (y0, y1, x0, x1, file name, caption number), top to bottom.
 
     Raster pictures (`p002-1.png`) and vector figures (`p003-v1.png`). A vector figure is found through its caption
@@ -496,6 +498,8 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
     infos: list[list[dict]] = []
     seen_on: dict[tuple, set[int]] = {}
     for i, page in enumerate(doc):
+        if checkpoint:
+            checkpoint(1 / 3 + i / (3 * n_pages))
         try:
             # not xrefs=True: PyMuPDF then decodes every image of every page into a pixmap just to hash it (minutes on
             # a PDF full of big scans). The image's size / stream length identify a repeated logo well enough.
@@ -513,6 +517,8 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
 
     result: list[list[Picture]] = []
     for i, page in enumerate(doc):
+        if checkpoint:
+            checkpoint(2 / 3 + i / (3 * n_pages))
         page_rect, found, out = page.rect, infos[i], []
         caps = [(b, n) for b in raw[i] if (n := caption_number(b["text"]))]
         taken: list[pymupdf.Rect] = []
@@ -577,15 +583,25 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
     return result
 
 
-def extract_pages(pdf_path: str | Path, images_dir: str | Path | None = None, stats: dict | None = None) -> list[list[Paragraph]]:
+class Cancelled(Exception):
+    """The caller's `checkpoint` asked to stop (the user cancelled opening the PDF)."""
+
+
+def extract_pages(pdf_path: str | Path, images_dir: str | Path | None = None, stats: dict | None = None,
+                  checkpoint: Callable[[float], None] | None = None) -> list[list[Paragraph]]:
     """Return one list of Paragraphs per page (header/footer removed).
 
     With `images_dir`, the pictures are saved there and appear in the paragraph list (at their vertical
     position) as paragraphs whose `image` is the file name. `stats` (a dict) receives how many pictures were left out on
-    purpose: "small", "inline", "repeated" (see `_extract_images`)."""
+    purpose: "small", "inline", "repeated" (see `_extract_images`). `checkpoint(fraction)` is called between pages with how far the reading is
+    (0..1) and may raise (`Cancelled`) to stop."""
     with pymupdf.open(pdf_path) as doc:
         heights = [p.rect.height for p in doc]
-        raw = [_raw_page(p) for p in doc]
+        raw = []
+        for i, p in enumerate(doc):
+            if checkpoint:
+                checkpoint(i / (3 * max(len(doc), 1)))
+            raw.append(_raw_page(p))
 
         # body font size = char-weighted median
         weighted: list[float] = []
@@ -594,7 +610,7 @@ def extract_pages(pdf_path: str | Path, images_dir: str | Path | None = None, st
                 weighted.extend([round(b["size"], 1)] * min(b["chars"], 400))
         body = statistics.median(weighted) if weighted else 0.0
 
-        pictures = _extract_images(doc, Path(images_dir), raw, body, stats) if images_dir else [[] for _ in raw]
+        pictures = _extract_images(doc, Path(images_dir), raw, body, stats, checkpoint) if images_dir else [[] for _ in raw]
 
     # repeated header/footer detection
     n_pages = len(raw)
