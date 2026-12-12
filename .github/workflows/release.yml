@@ -206,11 +206,10 @@ jobs:
           cp LICENSE README.md README.en.md "$stage/"
           # hdiutil 在 CI 上偶爾會回報「Resource busy」，失敗就重試
           for i in 1 2 3; do
-            hdiutil create -volname "PDFTran" -srcfolder "$stage" -ov -format UDZO "$dmg" && break
+            hdiutil create -volname "PDFTran" -srcfolder "$stage" -ov -format UDZO "$dmg" && hdiutil verify "$dmg" && break
             echo "hdiutil 失敗（第 $i 次），5 秒後重試"; sleep 5
           done
           [ -f "$dmg" ] || { echo "::error::DMG 建立失敗"; exit 1; }
-          hdiutil verify "$dmg"
           ls -lh "$dmg"
           hash=$(shasum -a 256 "$dmg" | cut -d' ' -f1)
           echo "$hash  $dmg" > "$dmg.sha256"
