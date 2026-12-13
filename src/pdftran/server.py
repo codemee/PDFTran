@@ -8,8 +8,11 @@ import json
 import mimetypes
 import os
 import re
+import secrets
 import shutil
+import sys
 import threading
+import time
 import zipfile
 from pathlib import Path
 from typing import Callable
@@ -26,6 +29,7 @@ from .translate import DEFAULT_MODEL, ClaudeTranslator, DemoTranslator, Translat
 
 mimetypes.add_type("text/javascript", ".mjs")  # Windows registry may map it to text/plain
 STATIC = Path(__file__).parent / "static"
+EXPORT_MEDIA = {"pdf": "application/pdf", "epub": "application/epub+zip"}
 DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE = 14, 11, 28
 
 
@@ -75,7 +79,7 @@ def create_app(
     demo = bool(os.environ.get("PDFTRAN_FAKE"))
     # settings.json holds preferences only (model name, translation font size). The API key lives in the OS
     # credential store (never in a plain file); if none is available it stays in memory for this session.
-    settings: dict = {"api_key": None if demo else credentials.load_key(), "model": None, "font_size": None, "page_images": False, "image_zoom": None, "table_zoom": None, "lang": "auto", "theme": "auto", "last_project": None}
+    settings: dict = {"api_key": None if demo else credentials.load_key(), "model": None, "font_size": None, "page_images": False, "image_zoom": None, "table_zoom": None, "pdf_font_pt": None, "lang": "auto", "theme": "auto", "last_project": None}
     key_persisted = bool(settings["api_key"])
     try:
         saved = json.loads(settings_file.read_text(encoding="utf-8"))
@@ -87,13 +91,15 @@ def create_app(
         settings["image_zoom"] = _clamp_zoom(saved.get("image_zoom"), *IMAGE_ZOOM)
         settings["table_zoom"] = _clamp_zoom(saved.get("table_zoom"), *TABLE_ZOOM)
         settings["last_project"] = saved.get("last_project") if isinstance(saved.get("last_project"), str) else None
+        if saved.get("pdf_font_pt") is not None:
+            settings["pdf_font_pt"] = export.clamp_font_pt(saved["pdf_font_pt"])
     except (OSError, ValueError, AttributeError):
         pass
 
     def save_prefs() -> None:
         settings_file.write_text(
             json.dumps(
-                {k: settings[k] for k in ("model", "font_size", "page_images", "image_zoom", "table_zoom", "lang", "theme", "last_project")},
+                {k: settings[k] for k in ("model", "font_size", "page_images", "image_zoom", "table_zoom", "pdf_font_pt", "lang", "theme", "last_project")},
                 ensure_ascii=False,
             ),
             encoding="utf-8",
@@ -111,6 +117,8 @@ def create_app(
 
     factory = translator_factory or default_factory
     projects: dict[str, Project] = {}
+    exports: dict[str, dict] = {}  # export job id -> state of a PDF / ePUB being made in the background
+    upgrades: dict[str, dict] = {}  # project id -> the background upgrade of an older project (see upgrade_start)
     if root.exists():  # a PDF that was still being read when the app closed: its folder has a PDF but no state
         for d in root.iterdir():
             if d.is_dir() and (d / "source.pdf").exists() and not (d / "state.json").exists():
@@ -146,6 +154,9 @@ def create_app(
             "font_size": settings["font_size"] or DEFAULT_FONT_SIZE,  # translation text size in px
             "image_zoom": settings["image_zoom"] or 1.0,  # multiplier on top of the font-size scaling of figures
             "table_zoom": settings["table_zoom"] or 1.0,  # … and of tables
+            "pdf_font_pt": settings["pdf_font_pt"] or export.PDF_FONT_PT,  # text size of exported PDFs
+            "pdf_font_default": export.PDF_FONT_PT,
+            "pdf_font_range": list(export.PDF_FONT_RANGE),
             "page_images": settings["page_images"],  # also send each page's picture to the model (off by default)
             "lang": settings["lang"],  # UI language: auto / zh-TW / en
             "theme": settings["theme"],  # colour theme: auto / light / dark
@@ -173,6 +184,9 @@ def create_app(
             if key in body:
                 settings[key] = _clamp_zoom(body[key], lo, hi)
                 save_prefs()
+        if "pdf_font_pt" in body:
+            settings["pdf_font_pt"] = None if body["pdf_font_pt"] is None else export.clamp_font_pt(body["pdf_font_pt"])  # null = the default
+            save_prefs()
         if "page_images" in body:
             settings["page_images"] = body["page_images"] is True  # anything but a real true means off
             save_prefs()
@@ -300,8 +314,53 @@ def create_app(
     @app.get("/api/projects/{pid}")
     async def project_info(pid: str):
         p = get(pid)
-        upgraded = await asyncio.to_thread(p.upgrade_images)  # an old project gets its pictures the first time it is opened
-        return {**p.summary(), "glossary": p.state["glossary"], "upgraded": upgraded}
+        # `legacy`: made by an older version; the page then asks for `.../upgrade` (with progress) before it shows the project
+        return {**p.summary(), "glossary": p.state["glossary"], "legacy": p.legacy and not p.preparing and not p.running}
+
+    def upgrade_view(job: dict) -> dict:
+        return {"state": job["state"], "pct": job["pct"], "changed": job["changed"]}
+
+    @app.post("/api/projects/{pid}/upgrade")
+    def upgrade_start(pid: str):
+        """Bring an older project up to date with the picture extraction, in the background: poll `GET .../upgrade` for how far
+        it is, `POST .../upgrade/cancel` stops it (the project then stays as it was and is asked again next time)."""
+        p = get(pid)
+        job = upgrades.get(pid)
+        if job and job["state"] == "running":
+            return upgrade_view(job)
+        if p.preparing or p.running or not p.legacy:
+            return {"state": "done", "pct": 100, "changed": 0}
+        job = upgrades[pid] = {"state": "running", "pct": 0, "changed": 0, "cancel": threading.Event()}
+
+        def report(fraction: float) -> None:
+            job["pct"] = min(99, int(fraction * 100))
+
+        def work() -> None:
+            try:
+                job["changed"] = p.upgrade_images(report, job["cancel"], isolated=True)
+                job["state"] = "done"
+            except Cancelled:
+                job["state"] = "cancelled"
+            except Exception as e:  # noqa: BLE001 - the project works without the new pictures
+                print(f"cannot upgrade {pid}: {type(e).__name__}: {e}", file=sys.stderr)
+                job["state"] = "done"
+            job["pct"] = 100
+
+        threading.Thread(target=work, name=f"upgrade-{pid}", daemon=True).start()
+        return upgrade_view(job)
+
+    @app.get("/api/projects/{pid}/upgrade")
+    def upgrade_status(pid: str):
+        get(pid)
+        job = upgrades.get(pid)
+        return upgrade_view(job) if job else {"state": "idle", "pct": 0, "changed": 0}
+
+    @app.post("/api/projects/{pid}/upgrade/cancel")
+    def upgrade_cancel(pid: str):
+        get(pid)
+        if upgrades.get(pid):
+            upgrades[pid]["cancel"].set()
+        return {"ok": True}
 
     @app.get("/api/projects/{pid}/pdf")
     def project_pdf(pid: str):
@@ -373,18 +432,91 @@ def create_app(
     @app.post("/api/projects/{pid}/export/{fmt}")
     async def project_export(pid: str, fmt: str, body: dict):
         """The page sends the rendered chapters (see export.py); the reply is the finished PDF / ePUB file."""
+        build = export_builder(pid, fmt, body)
+        try:
+            data = await asyncio.to_thread(build, None)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return Response(data, media_type=EXPORT_MEDIA[fmt])
+
+    def export_builder(pid: str, fmt: str, body: dict) -> Callable:
+        """Check the request and return `build(progress) -> bytes` (the layout; it runs in a thread)."""
         p = get(pid)
-        if fmt not in ("pdf", "epub"):
+        if fmt not in EXPORT_MEDIA:
             raise HTTPException(404, "不支援的匯出格式")
         title = str(body.get("title") or pid).strip()
         try:
             chapters = export.parse_chapters(body.get("chapters"))
-            build = export.build_pdf if fmt == "pdf" else export.build_epub
-            data = await asyncio.to_thread(build, title, chapters, images_dir=p.dir / "images")
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        media = "application/pdf" if fmt == "pdf" else "application/epub+zip"
-        return Response(data, media_type=media)
+        extra = {"math": body["math"]} if fmt == "pdf" and isinstance(body.get("math"), dict) else {}  # pictures of the formulas
+        font_pt = export.clamp_font_pt(body.get("font_pt", export.PDF_FONT_PT))  # the text size of the PDF
+
+        def build(progress, cancel=None):
+            if fmt == "pdf" and cancel is not None:  # in the background: in a child process, see build_pdf_isolated
+                return export.build_pdf_isolated(title, chapters, p.dir / "images", extra.get("math"), progress, cancel, font_pt)
+            if fmt == "pdf":
+                return export.build_pdf(title, chapters, images_dir=p.dir / "images", font_pt=font_pt, **extra)
+            return export.build_epub(title, chapters, images_dir=p.dir / "images")
+
+        return build
+
+    @app.post("/api/projects/{pid}/export/{fmt}/start")
+    def export_start(pid: str, fmt: str, body: dict):
+        """Like the export above, but in the background: the reply is a job id; poll `GET /api/export-jobs/{id}` for how far the
+        layout is, fetch the file from `.../file`, or stop it with `POST .../cancel`."""
+        build = export_builder(pid, fmt, body)
+        now = time.time()
+        for k in [k for k, j in exports.items() if now - j["at"] > 900]:  # forgotten jobs (the page went away)
+            exports.pop(k, None)
+        job = {"state": "running", "phase": "", "pct": 0, "pages": 0, "error": "", "data": None, "at": now, "cancel": threading.Event()}
+        job_id = secrets.token_urlsafe(9)
+        exports[job_id] = job
+
+        def progress(phase: str, fraction: float, pages: int = 0) -> None:
+            if job["cancel"].is_set():
+                raise Cancelled()
+            job.update(phase=phase, pct=int(fraction * 100), pages=pages, at=time.time())
+
+        def work() -> None:
+            try:
+                data = build(progress, job["cancel"])
+                if job["cancel"].is_set():
+                    raise Cancelled()
+                job.update(state="done", data=data, pct=100, at=time.time())
+            except Cancelled:
+                job.update(state="cancelled", data=None)
+            except Exception as e:  # noqa: BLE001 - shown in the export dialog
+                job.update(state="error", error=str(e) or type(e).__name__, data=None)
+
+        threading.Thread(target=work, name=f"export-{job_id}", daemon=True).start()
+        return {"job": job_id}
+
+    def export_job(job_id: str) -> dict:
+        job = exports.get(job_id)
+        if job is None:
+            raise HTTPException(404, "沒有這個匯出工作")
+        return job
+
+    @app.get("/api/export-jobs/{job_id}")
+    def export_status(job_id: str):
+        job = export_job(job_id)
+        return {k: job[k] for k in ("state", "phase", "pct", "pages", "error")}
+
+    @app.get("/api/export-jobs/{job_id}/file")
+    def export_file(job_id: str, fmt: str = "pdf"):
+        job = export_job(job_id)
+        if job["state"] != "done":
+            raise HTTPException(409, "檔案還沒有完成")
+        exports.pop(job_id, None)
+        return Response(job["data"], media_type=EXPORT_MEDIA.get(fmt, "application/octet-stream"))
+
+    @app.post("/api/export-jobs/{job_id}/cancel")
+    def export_cancel(job_id: str):
+        job = exports.get(job_id)
+        if job:
+            job["cancel"].set()
+        return {"ok": True}
 
     @app.post("/api/projects/{pid}/translate")
     async def translate(pid: str, body: dict | None = None):
@@ -397,7 +529,8 @@ def create_app(
             translator = factory()
         except Exception as e:  # noqa: BLE001 - e.g. missing API key
             raise HTTPException(400, str(e)) from e
-        await asyncio.to_thread(p.upgrade_images)  # (normally done when the project was opened)
+        if p.legacy:  # the page updates an older project (with a progress card) before it translates
+            raise HTTPException(409, "這個專案需要先更新（重新掃描 PDF 中的圖片）才能翻譯")
         threading.Thread(target=p.run, args=(translator, which, settings["page_images"]), daemon=True).start()
         return {"started": True, "pages": p.todo(which)}
 

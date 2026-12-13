@@ -11,15 +11,20 @@ from __future__ import annotations
 
 import datetime as _dt
 import io
+import multiprocessing
 import re
+import threading
 import uuid
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 from xml.sax.saxutils import escape
 
 import pymupdf
+
+from .extract import Cancelled
 
 XHTML_NS = "http://www.w3.org/1999/xhtml"
 MAX_OUTLINE_LEVEL = 4
@@ -52,6 +57,20 @@ def _strip_ns(xhtml: str) -> str:
     return xhtml.replace(f' xmlns="{XHTML_NS}"', "")
 
 
+# Syntax colouring of `[source,lang]` blocks: the app marks the tokens with highlight.js classes, these give them colours
+# (flat selectors: the layout engines of the PDF and of e-readers do not all understand descendant selectors).
+HLJS_CSS = """\
+.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-built_in, .hljs-doctag { color: #a626a4; }
+.hljs-string, .hljs-regexp, .hljs-addition, .hljs-template-variable { color: #3b7a2a; }
+.hljs-number, .hljs-symbol, .hljs-bullet, .hljs-attr, .hljs-attribute { color: #b45f06; }
+.hljs-comment, .hljs-quote, .hljs-deletion { color: #7a8394; font-style: italic; }
+.hljs-title, .hljs-section { color: #2457c5; }
+.hljs-type, .hljs-name, .hljs-selector-class, .hljs-selector-id, .hljs-tag { color: #0f7a8a; }
+.hljs-meta, .hljs-variable, .hljs-params, .hljs-subst { color: #c2410c; }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: bold; }
+"""
+
 # ---------------------------------------------------------------- ePUB
 EPUB_CSS = """\
 body { font-family: serif; line-height: 1.7; margin: 0 4%; }
@@ -68,7 +87,7 @@ li > p { margin: .2em 0; }
 .admonitionblock { border-left: 4px solid #6a9fd8; background: #f1f6fc; padding: .4em .8em; margin: 1em 0; }
 .admonitionblock table, .admonitionblock td { border: 0; padding: 0 .4em; }
 img { max-width: 100%; }
-"""
+""" + HLJS_CSS
 
 
 def _xhtml_doc(title: str, body: str, css: bool = True) -> str:
@@ -162,34 +181,152 @@ def build_epub(title: str, chapters: list[Chapter], author: str = "", images_dir
 
 
 # ---------------------------------------------------------------- PDF
+PDF_FONT_PT = 12.0  # the default text size of the PDF (about that of the viewer's translation column); sizes in em follow it
+PDF_FONT_RANGE = (8.0, 20.0)  # what the export window offers; anything else is clamped
+# Sizes are in em, so they follow the text size of the PDF (`build_pdf(font_pt=...)`): headings 2 / 1.5 / 1.17 / 1.08 times it, code 0.92
 PDF_CSS = """\
 body { font-family: sans-serif; line-height: 1.55; }
 h1, h2, h3, h4, h5 { font-family: sans-serif; font-weight: bold; margin-top: 14pt; margin-bottom: 5pt; }
-h1 { font-size: 22pt; }
-h2 { font-size: 16pt; border-bottom: 0.6pt solid #bbbbbb; padding-bottom: 2pt; }
-h3 { font-size: 13pt; }
-h4, h5 { font-size: 11.5pt; }
+h1 { font-size: 2em; }
+h2 { font-size: 1.5em; border-bottom: 0.6pt solid #bbbbbb; padding-bottom: 2pt; }
+h3 { font-size: 1.1667em; }
+h4, h5 { font-size: 1.0833em; }
 h1.doc-title { text-align: center; margin-top: 200pt; margin-bottom: 40pt; page-break-after: always; }
 p { margin-top: 0; margin-bottom: 6pt; }
 li p { margin: 0; }
 ul, ol { margin-top: 2pt; margin-bottom: 6pt; }
-pre { font-family: monospace; font-size: 9pt; background-color: #f1f1f1; padding: 5pt; margin: 6pt 0; white-space: pre-wrap; }
+/* The vertical padding of a box with a background is not given as `padding`: Story paints that padding again as a 10 pt grey band
+   at the top of every following page. A border of the same colour looks the same and does not leave bands. */
+pre { font-family: monospace; font-size: 0.9167em; background-color: #f1f1f1; padding: 0 5pt; border-top: 5pt solid #f1f1f1; border-bottom: 5pt solid #f1f1f1; margin: 6pt 0; white-space: pre-wrap; }
 code { font-family: monospace; }
 code.math { color: #7a3e9d; }
+p.mathdisp { text-align: center; margin: 6pt 0; }
 table { border-collapse: collapse; margin: 6pt 0; }
 td, th { border: 0.5pt solid #999999; padding: 3pt; vertical-align: top; }
-th { background-color: #eeeeee; }
+th { font-weight: bold; }
 blockquote { margin: 6pt 0 6pt 8pt; padding-left: 8pt; border-left: 2pt solid #bbbbbb; color: #444444; }
 a { color: #1a56b0; }
-"""
+""" + HLJS_CSS
 
 
-def build_pdf(title: str, chapters: list[Chapter], images_dir: Path | None = None) -> bytes:
+def clamp_font_pt(value) -> float:
+    """A text size from outside (the export window): a number within `PDF_FONT_RANGE`, else the default."""
+    try:
+        size = float(value)
+    except (TypeError, ValueError):
+        return PDF_FONT_PT
+    if size != size:  # NaN
+        return PDF_FONT_PT
+    return min(max(size, PDF_FONT_RANGE[0]), PDF_FONT_RANGE[1])
+
+
+def _pdf_in_child(conn, title: str, chapters: list[Chapter], images_dir: str | None, math: dict | None, font_pt: float) -> None:
+    """Runs in the child process of `build_pdf_isolated`: lay out the PDF, report how far it is, send the file back."""
+    try:
+        data = build_pdf(title, chapters, Path(images_dir) if images_dir else None, math,
+                         progress=lambda phase, fraction, pages=0: conn.send(("progress", phase, fraction, pages)), font_pt=font_pt)
+        conn.send(("done", data))
+    except BaseException as e:  # noqa: BLE001
+        conn.send(("error", str(e) or type(e).__name__))
+    finally:
+        conn.close()
+
+
+def build_pdf_isolated(title: str, chapters: list[Chapter], images_dir: Path | None, math: dict[str, str] | None,
+                       progress: Callable[[str, float, int], None], cancel: threading.Event, font_pt: float = PDF_FONT_PT) -> bytes:
+    """`build_pdf` in a child process. PyMuPDF holds Python's global lock while it works, so in a thread the web server (and with
+    it the progress the window asks for, and the cancel button) would only answer once the layout is over. Setting `cancel`
+    ends the child at once and raises `Cancelled`."""
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_pdf_in_child, args=(child, title, chapters, str(images_dir) if images_dir else None, math, font_pt), daemon=True)
+    proc.start()
+    child.close()
+    try:
+        while True:
+            if cancel.is_set():
+                raise Cancelled()
+            if not parent.poll(0.1):
+                if not proc.is_alive() and not parent.poll(0):
+                    raise RuntimeError("排版程式意外結束")
+                continue
+            try:
+                msg = parent.recv()
+            except EOFError as e:
+                raise RuntimeError("排版程式意外結束") from e
+            if msg[0] == "progress":
+                progress(msg[1], msg[2], msg[3])
+            elif msg[0] == "done":
+                return msg[1]
+            else:
+                raise RuntimeError(msg[1])
+    finally:
+        if proc.is_alive():
+            proc.terminate()
+        proc.join(5)
+        parent.close()
+
+
+TH_ID, TH_PAD, TH_FILL ="pdftran-th", 3.0, (0.933, 0.933, 0.933)  # id prefix of the header cells, their padding (pt, as in PDF_CSS), shading
+HD_ID, TB_ID, TL_ID, TH_LINE = "pdftran-hd", "pdftran-tb", "pdftran-tl", (0.6, 0.6, 0.6)  # id prefixes of header-row cells and of tables with one; the cell border colour (#999999)
+BLOCK_ID = "pdftran-b"  # id prefix of the blocks (paragraphs, headings, ...): where Story is in the text tells how far the layout is
+MATH_NAME = re.compile(r"m\d{1,6}")
+PDF_MATH_ZOOM = 4.0  # formulas are drawn into the PDF as pictures at this many times their size, so they stay sharp
+
+
+def build_pdf(title: str, chapters: list[Chapter], images_dir: Path | None = None, math: dict[str, str] | None = None,
+              progress: Callable[[str, float, int], None] | None = None, font_pt: float = PDF_FONT_PT) -> bytes:
+    """`math`: {name: SVG text} of the formulas; the chapters refer to them as `<img src="math/<name>.svg">`.
+    `font_pt`: the text size (clamped to `PDF_FONT_RANGE`); the headings and the code follow it. The page sizes the formulas to it.
+
+    `progress(phase, fraction, pages)` is called as the work goes on (phase: "pictures", "math", "layout", "finish"; fraction 0..1
+    within the phase; pages: laid out so far). It may raise (`Cancelled`) to stop the export."""
+    tick = progress or (lambda phase, fraction, pages=0: None)
+    font_pt = clamp_font_pt(font_pt)
     title = title.strip() or "PDFTran"
     body = f'<h1 class="doc-title">{escape(title)}</h1>' + "".join(_strip_ns(c.xhtml) for c in chapters)
+    # Story squeezes a table with a <colgroup> of percentage widths into a column a few characters wide (the text of every cell
+    # then wraps letter by letter and overlaps); without the colgroup the columns follow their content
+    body = re.sub(r"<colgroup\b.*?</colgroup>", "", body, flags=re.S)
+    # The shading of the header cells is painted here, not by the CSS `background-color`: Story paints the vertical padding of a
+    # box with a background again on every following page (grey bands), and the cells need their padding and their borders.
+    # Marking each `th` with an id makes Story report its area (`element_positions`).
+    # The header row of a table that runs over several pages is repeated on the following pages (Story does not do that): the cells
+    # of every `<thead>` get ids (`HD_ID<table>-<cell>`) and the table one (`TB_ID<table>`), so that the layout below can tell where
+    # the table goes on and where its header cells are; their contents are kept for drawing the header again.
+    head_cells: dict[int, dict[int, str]] = {}  # table number -> {cell number: inner HTML of the header cell}
+    tables = iter(range(1, 1_000_000))
+
+    def tag_table(m):
+        table, n = m.group(0), next(tables)
+        cells: dict[int, str] = {}
+
+        def tag_head(h):
+            def tag_cell(c):
+                cells[len(cells) + 1] = c.group(2)
+                return f'<th id="{HD_ID}{n}-{len(cells)}"{c.group(1)}>{c.group(2)}</th>'
+            return re.sub(r"<th\b([^>]*)>(.*?)</th>", tag_cell, h.group(0), flags=re.S)
+
+        table = re.sub(r"<thead\b.*?</thead>", tag_head, table, count=1, flags=re.S)
+        if not cells or "colspan" in table[: table.find("</thead>")]:  # (a header cell over several columns is left alone)
+            return m.group(0)
+        last = table.rfind("<tr")  # the last row tells where the table ends (Story reports a table only on the page it begins)
+        if last < table.find("</thead>"):
+            return m.group(0)
+        head_cells[n] = cells
+        table = table[:last] + f'<tr id="{TL_ID}{n}"' + table[last + 3:]
+        return re.sub(r"<table\b", f'<table id="{TB_ID}{n}"', table, count=1)
+
+    body = re.sub(r"<table\b(?![^>]*\bid=).*?</table>", tag_table, body, flags=re.S)
+    counter = iter(range(1, 1_000_000))
+    body = re.sub(r"<th\b(?![^>]*\bid=)", lambda m: f'<th id="{TH_ID}{next(counter)}"', body)
+    blocks = iter(range(1, 10_000_000))
+    body = re.sub(r"<(p|h[1-6]|pre|table|blockquote)\b(?![^>]*\bid=)", lambda m: f'<{m.group(1)} id="{BLOCK_ID}{next(blocks)}"', body)
+    total_blocks = max(next(blocks) - 1, 1)
     pictures = _used_images(chapters, images_dir)
     archive = pymupdf.Archive() if pictures else None  # lets Story find `images/<name>`
-    for n in pictures:
+    for k, n in enumerate(pictures):
+        tick("pictures", k / len(pictures), 0)
         path = Path(images_dir) / n
         if n.endswith(".svg"):  # drawn at PDF_SVG_ZOOM times its size as a PNG: crisp, and the layout needs no SVG support
             with pymupdf.open(str(path)) as svg:
@@ -203,28 +340,79 @@ def build_pdf(title: str, chapters: list[Chapter], images_dir: Path | None = Non
             archive.add(path.read_bytes(), f"images/{n}")
         width = max(40, min(width, 420))  # an explicit width (pt) keeps pictures inside the page
         body = re.sub(rf'<img\b([^>]*?)src="images/{re.escape(n)}"', rf'<img\1src="images/{shown}" width="{width:.0f}"', body)
-    story = pymupdf.Story(html=f"<html><body>{body}</body></html>", user_css=PDF_CSS, em=10.5, archive=archive)
+    for k, (name, svg) in enumerate((math or {}).items()):
+        tick("math", k / len(math), 0)
+        if not (isinstance(name, str) and isinstance(svg, str) and MATH_NAME.fullmatch(name)) or f'src="math/{name}.svg"' not in body:
+            continue
+        try:  # the same way as the SVG figures: a PNG (with transparency) of the formula
+            with pymupdf.open(stream=svg.encode("utf-8"), filetype="svg") as doc:
+                png = doc[0].get_pixmap(matrix=pymupdf.Matrix(PDF_MATH_ZOOM, PDF_MATH_ZOOM), alpha=True).tobytes("png")
+        except Exception:  # noqa: BLE001 - one broken formula must not stop the export; its picture is simply left out
+            body = re.sub(rf'<img\b[^>]*src="math/{name}\.svg"[^>]*/>', "", body)
+            continue
+        archive = archive if archive is not None else pymupdf.Archive()
+        archive.add(png, f"math/{name}.png")
+        body = body.replace(f'src="math/{name}.svg"', f'src="math/{name}.png"')
+    story = pymupdf.Story(html=f"<html><body>{body}</body></html>", user_css=PDF_CSS, em=font_pt, archive=archive)
     buf = io.BytesIO()
     writer = pymupdf.DocumentWriter(buf)
     mediabox = pymupdf.paper_rect("a4")
     where = mediabox + (56, 60, -56, -64)
     headings: list[tuple[int, str, int]] = []  # (heading level, text, 1-based page)
 
+    shaded: list[tuple[int, pymupdf.Rect]] = []  # (page, area) of the table header cells, painted below
+
+    reached = [0]  # the last block Story has placed
+
+    running: list[int] = []  # the tables (with a header row) that have begun but not ended: they go on on the next page
+    heads: dict[int, dict[int, pymupdf.Rect]] = {}  # table number -> {cell number: its area (with padding) where the table begins}
+    repeats: list[tuple[int, int]] = []  # (page, table number): the header row is drawn again at the top of this page
+
     def record(pos):
+        if pos.id and pos.id.startswith(BLOCK_ID) and (pos.open_close & 1):
+            reached[0] = max(reached[0], int(pos.id[len(BLOCK_ID):]))
+        if pos.id and pos.id.startswith(TB_ID):
+            n = int(pos.id[len(TB_ID):])
+            if pos.open_close & 1 and n not in running:
+                running.append(n)
+        if pos.id and pos.id.startswith(TL_ID) and (pos.open_close & 1) and int(pos.id[len(TL_ID):]) in running:
+            running.remove(int(pos.id[len(TL_ID):]))
         if pos.heading and (pos.open_close & 1) and pos.text and pos.text.strip():
             headings.append((pos.heading, " ".join(pos.text.split()), pos.pg))
+        elif pos.id and pos.id.startswith((TH_ID, HD_ID)) and (pos.open_close & 1):
+            area = pymupdf.Rect(pos.rect) + (-TH_PAD, -TH_PAD, TH_PAD, TH_PAD)  # the box without the cell padding
+            shaded.append((pos.pg, area))
+            if pos.id.startswith(HD_ID):
+                n, k = (int(v) for v in pos.id[len(HD_ID):].split("-"))
+                heads.setdefault(n, {}).setdefault(k, area)
 
     page_no, more = 0, 1
     while more:
+        # a table that goes on from the last page: its header row goes first on this page, so the page's text starts below it
+        again = [n for n in running if n in heads]
+        strip = max((max(r.y1 for r in heads[n].values()) - min(r.y0 for r in heads[n].values()) for n in again), default=0)
         dev = writer.begin_page(mediabox)
-        more, _ = story.place(where)
+        more, _ = story.place(where + (0, strip, 0, 0))
         page_no += 1
+        repeats.extend((page_no, n) for n in again)
         story.element_positions(record, {"pg": page_no})
         story.draw(dev)
         writer.end_page()
+        tick("layout", min(reached[0] / total_blocks, 0.99) if more else 1.0, page_no)
     writer.close()
+    tick("finish", 0.0, page_no)
 
     doc = pymupdf.open("pdf", buf.getvalue())
+    for pg, rect in shaded:
+        doc[pg - 1].draw_rect(rect, color=None, fill=TH_FILL, overlay=False)  # below the text and the cell borders
+    for pg, n in repeats:  # the header row again, where the table goes on
+        page = doc[pg - 1]
+        for k, cell in heads[n].items():
+            box = pymupdf.Rect(cell.x0, where.y0, cell.x1, where.y0 + cell.height)
+            page.draw_rect(box, color=TH_LINE, fill=TH_FILL, width=0.5, overlay=False)
+            inner = box + (TH_PAD, TH_PAD, -TH_PAD, -TH_PAD)
+            # (a little room on the right: the text must not wrap differently from the first page)
+            page.insert_htmlbox(inner + (0, 0, TH_PAD, 40), f"<div class='hd'>{head_cells[n][k]}</div>", css=PDF_CSS + f" .hd {{ font-size: {font_pt}pt; font-weight: bold; }} .hd p {{ margin: 0; }}")
     for i, page in enumerate(doc, 1):
         if i == 1:
             continue  # the title page carries no number

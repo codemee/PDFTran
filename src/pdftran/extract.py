@@ -281,6 +281,15 @@ def _uncaptioned_diagram(page, blocks, taken, body) -> pymupdf.Rect | None:
     if len(big) != 1:
         return None
     region = pymupdf.Rect(big[0])
+    for _ in range(10):  # the rest of the drawing: a diagram is often several clusters (a starburst or a callout next to the main
+        grew = False     # body); every cluster that touches or lies close to it belongs to it
+        for c in clusters:
+            if c.width * c.height < BACKGROUND_SHARE * page_area and _distance(region, c) <= GROW_GAP and not _has_prose(c, blocks, None, body):
+                new = region | c
+                if new != region:
+                    region, grew = new, True
+        if not grew:
+            break
     near = region + (-6, -6, 6, 6)
     labels = [b for b in blocks if _is_figure_text(b, body) and not (_rect(b) & near).is_empty]
     if len(labels) < DIAGRAM_MIN_LABELS or _has_prose(region, blocks, None, body):

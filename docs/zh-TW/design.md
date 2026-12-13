@@ -180,6 +180,8 @@ AsciiDoc 註解行，任何渲染器都不會顯示：
 | `POST /api/projects/import` | body 為上面的 zip，建立新專案並回傳摘要；格式不對回 400（訊息可直接顯示給使用者） |
 | `DELETE /api/projects/{id}` | 刪除專案資料夾；翻譯進行中回 409 |
 | `POST /api/projects/{id}/export/{pdf\|epub}` | body `{"title", "chapters": [{"title", "xhtml"}]}`；回傳檔案位元組。章節由前端用 Asciidoctor.js 轉成 HTML、依一級章節切開，再經 `XMLSerializer` 變成合法 XHTML（伺服器會驗證，不合法回 400）。桌面 App 取得檔案後由 `save_file`（pywebview 另存對話框）寫入 |
+| `POST /api/projects/{id}/export/{pdf\|epub}/start` | 同樣的 body；在背景開始匯出並回傳 `{"job"}`。body 可加 `font_pt`（PDF 內文字級，預設 12、限 8–20；標題與程式碼以 em 按比例跟著變，前端同時依它縮放公式圖；偏好存在 `settings.json` 的 `pdf_font_pt`，`null` 即預設值）。PDF 排版在子行程中進行（PyMuPDF 會握住 GIL，放在執行緒裡，進度與取消鈕要到排版結束才會有回應）。`GET /api/export-jobs/{job}` 回傳 `{state, phase, pct, pages}`（階段：pictures、math、layout、finish；排版進度 = Story 已排到的最後一個區塊 / 全部區塊），`GET .../file` 取檔（只能取一次），`POST .../cancel` 結束子行程 |
+| `POST /api/projects/{id}/upgrade`、`GET`、`POST .../upgrade/cancel` | 舊版建立的專案（摘要中 `legacy`）在背景重新找出圖片並回報進度（`{state, pct, changed}`）；取消則維持原狀，下次開啟再問。升級與匯出都以半透明進度卡片顯示，附進度條與取消鈕 |
 | `POST /api/models` | 這把金鑰可用的模型（Anthropic `models.list`）。body 的 `api_key` 若有就用它（儲存前先驗證新金鑰，**不會**因此儲存），否則用已存的；金鑰無效回 401、其他失敗回 502 |
 | `PUT /api/projects/{id}/glossary` | 儲存術語表，回傳 `stale` 頁號 |
 | `GET /api/projects/{id}/pages/{n}/find?q=…` | 詞在 PDF 該頁的位置（頁面比例座標），供螢光標示 |
@@ -230,7 +232,7 @@ epeated；同一張圖出現在別的位置不算）。不計數直接略過：�
 
 - Asciidoctor.js 只負責把公式包起來：`latexmath:[…]`、`stem:[…]`（轉換時設 `stem=latexmath`）變成 `\(…\)`，`[latexmath]` 區塊變成 `\[…\]`。
 - `renderMath(html, mode)` 以字串處理轉換後的 HTML：跳過 `<pre>` 與 `<code>`，其餘的 `\(…\)`／`\[…\]` 先還原 HTML 跳脫字元，再交給 KaTeX（`vendor/katex/`，含 woff2 字型，離線可用；`throwOnError:false`，錯誤的公式以紅字顯示）。
-- 因為是字串處理，檢視、圖形編輯器的區塊預覽（`toHtml`）與匯出共用同一段；`mode`：`html`（預覽）、`mathml`（ePUB，`output:"mathml"`；`export.py` 會在含 `<math` 的章節檔加 `properties="mathml"`）、`text`（PDF：PyMuPDF `Story` 不支援 MathML，改放 `<code class="math">` 的 TeX 原始碼）。
+- 因為是字串處理，檢視、圖形編輯器的區塊預覽（`toHtml`）與匯出共用同一段；`mode`：`html`（預覽）、`mathml`（ePUB，`output:"mathml"`；`export.py` 會在含 `<math` 的章節檔加 `properties="mathml"`）、`img`（PDF：PyMuPDF `Story` 不支援 MathML，所以每條公式用 MathJax 轉成 SVG，連同章節一起 POST 到伺服器，由 `export.build_pdf` 轉成 PNG〔4 倍、保留透明〕放進 `Story` 的 archive；行內公式用 `vertical-align` 對齊基線，太寬的縮到 470 pt；單條轉換失敗時只略過該圖）；PDF 的灰色色帶：MuPDF `Story` 有缺陷——有背景色的區塊只要有**上下內距**（`padding-top/bottom`），後面每一頁頂端都會多出一條 10 pt 高的灰條（內距的殘影；單用左右內距、或沒有內距都不會）。程式碼區塊（`pre`）因此用「同色上下邊框」取代上下內距；表格標題列需要內距與框線，所以不用 CSS 底色，改由 `build_pdf` 替每個 `th` 加 id、用 `element_positions` 取得位置，在開啟後的頁面用 `draw_rect(overlay=False)` 畫在文字下方，只畫一次）、`text`（MathJax 載入失敗時的退路：`<code class="math">` 的 TeX 原始碼）。
 - **公式存成 SVG**：預覽時 `renderMath` 把每條公式包在 `<span class="mathwrap" data-tex="…">` 並附下載按鈕。KaTeX 無法輸出 SVG（只有 HTML＋字型），所以改用 MathJax 的 `tex-svg.js`（`vendor/mathjax/`，約 2 MB、Apache-2.0，第一次用到才載入，`fontCache: "none"` 讓每個 SVG 自成一體；`currentColor` 換成黑色、`ex` 尺寸換成 px、TeX 原始碼放在 `<desc>`）轉換。匯出視窗的「公式」會在頁面端把儲存的 `.adoc` 裡每條公式轉成 SVG（命名 `pNNN-eqK.svg`＝頁碼與出現順序），再 POST 到 `POST /api/projects/{id}/formulas-zip`，伺服器只驗證檔名並打包。預覽與 SVG 的字形細節可能略有不同。
 - 圖形編輯器的段落是 `contenteditable`，行內公式維持原始碼文字（不渲染），避免 `htmlToInline` 無法還原 KaTeX 的 DOM；獨立公式屬於 raw 區塊，走 `toHtml` 所以會渲染。
 - 系統提示詞要求模型把公式寫成上述語法；PDF 抽出的公式常是零散符號，沒把握時保留原文字。

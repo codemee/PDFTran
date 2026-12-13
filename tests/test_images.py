@@ -2,11 +2,12 @@ import io
 import time
 import zipfile
 
+import math
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
-from pdftran import export
+from pdftran import export, extract
 from pdftran.carry import is_incomplete
 from pdftran.extract import Paragraph, extract_pages
 from pdftran.pipeline import IMAGES_VERSION, Project, list_projects, page_source_text, place_images, plan_pages
@@ -209,6 +210,17 @@ def test_old_projects_get_their_pictures_when_opened(pdf_with_images, tmp_path):
     assert "image::images/p001-1.png" in (proj.dir / "figs.adoc").read_text(encoding="utf-8")
 
 
+def _upgrade(client, pid) -> dict:
+    """Ask for the background upgrade of an older project and wait until it is over; returns the final status."""
+    job = client.post(f"/api/projects/{pid}/upgrade").json()
+    deadline = time.time() + 90
+    while job["state"] == "running" and time.time() < deadline:
+        time.sleep(0.2)
+        job = client.get(f"/api/projects/{pid}/upgrade").json()
+    assert job["state"] == "done", job
+    return job
+
+
 def test_old_project_upgraded_through_the_api_and_by_retranslating(pdf_with_images, tmp_path):
     c, pid = _client(tmp_path, pdf_with_images)
     folder = tmp_path / "data" / "projects" / pid
@@ -223,9 +235,11 @@ def test_old_project_upgraded_through_the_api_and_by_retranslating(pdf_with_imag
     (folder / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 
     other = TestClient(create_app(tmp_path / "data"))          # a fresh server reading the old-style folder
+    assert other.get(f"/api/projects/{pid}").json()["legacy"] is True          # opening only tells; the page asks for the upgrade
+    assert _upgrade(other, pid)["changed"] == 1
     info = other.get(f"/api/projects/{pid}").json()
-    assert info["upgraded"] == 1 and info["images"] == 1
-    assert other.get(f"/api/projects/{pid}").json()["upgraded"] == 0
+    assert info["legacy"] is False and info["images"] == 1
+    assert _upgrade(other, pid)["changed"] == 0
     assert other.get(f"/api/projects/{pid}/images/p001-1.png").status_code == 200
 
 
@@ -243,7 +257,7 @@ def test_old_archives_stay_importable_and_get_upgraded(pdf_with_images, tmp_path
         z.writestr("state.json", json.dumps(state))
     other = TestClient(create_app(tmp_path / "other"))
     new_id = other.post("/api/projects/import", content=old.getvalue()).json()["id"]
-    assert other.get(f"/api/projects/{new_id}").json()["upgraded"] == 1
+    assert _upgrade(other, new_id)["changed"] == 1
 
 
 # ---------------------------------------------------------------- vector figures (found through their captions)
@@ -588,6 +602,25 @@ def test_diagram_without_a_caption_number_is_a_figure(pdf_with_uncaptioned_diagr
     assert any(p.text.startswith("Long running text") for p in pages[2])           # running text inside the frame stays text, whatever is drawn there
     assert sum(p.text.startswith("A small-print passage") for p in pages[3]) == 2    # small-print passages are text, not swallowed by the drawing
 
+
+def test_diagram_takes_in_the_pieces_drawn_next_to_its_main_body(tmp_path):
+    """A page-sized diagram is often several drawings: the main body and, apart from it, a starburst or a callout. All of them
+    belong to the figure (the picture was cut at the left edge of such a piece)."""
+    doc = pymupdf.open()
+    page = doc.new_page(width=420, height=595)
+    prev = pymupdf.Point(200, 90)
+    for k in range(12):
+        node = pymupdf.Point(110 + (k % 3) * 100, 110 + k * 30)
+        page.draw_line(prev, node, color=(0, 0, 0))
+        page.draw_line(pymupdf.Point(200, 90), node, color=(0, 0, 0))
+        page.insert_text((node.x + 4, node.y + 4), f"Node{k}", fontsize=8)
+        prev = node
+    burst = [pymupdf.Point(60 + 20 * (1 + (i % 2)) * math.cos(i * math.pi / 8), 120 + 20 * (1 + (i % 2)) * math.sin(i * math.pi / 8)) for i in range(16)]
+    page.draw_polyline(burst, color=(0, 0, 0), fill=(0.8, 0.8, 0.8), closePath=True)   # a starburst 10 pt left of the tree (apart from its cluster)
+    blocks = extract._raw_page(page)
+    region = extract._uncaptioned_diagram(page, blocks, [], 10.0)
+    assert region is not None
+    assert region.x0 <= 24 and region.x1 >= 300  # the starburst (x from about 22) is inside, not cut off at the main body's edge
 
 def test_images_version_covers_uncaptioned_diagrams():
     assert IMAGES_VERSION >= 8

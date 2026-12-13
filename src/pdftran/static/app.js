@@ -11,10 +11,11 @@ const asciidoctor = window.Asciidoctor();
 const unescapeHtml = (s) => s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#8203;/g, "").replace(/&amp;/g, "&");
 const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 /** mode: "html" = KaTeX drawing (preview), "mathml" = MathML (ePUB), "text" = the TeX source in <code> (PDF, which can't draw maths). */
-function renderMath(html, mode = "html") {
+function renderMath(html, mode = "html", mathImg = null) {
   if (!/\\[(\[]/.test(html)) return html;
   const one = (src, display, whole) => {
     const tex = unescapeHtml(src).trim();
+    if (mode === "img" && mathImg) return mathImg(tex, display); // PDF: a picture of the formula (see exportMath)
     if (mode === "text") return display ? `<p><code class="math">${escapeHtml(tex)}</code></p>` : `<code class="math">${escapeHtml(tex)}</code>`;
     if (!window.katex) return whole;
     try {
@@ -31,7 +32,7 @@ function renderMath(html, mode = "html") {
 }
 // imagesdir: where `image::images/x.png[]` points to. The viewer serves a project's pictures from the API; exports
 // pass "" so the references stay relative (`images/x.png`) and the server packs the files itself.
-// Syntax colouring (highlight.js, vendor/hljs, offline) for `[source,lang]` blocks in the preview only; a block
+// Syntax colouring (highlight.js, vendor/hljs, offline) for `[source,lang]` blocks, in the preview and in the exports; a block
 // without a language, or with one highlight.js does not know, stays plain (no guessing).
 function highlightCode(html) {
   if (!window.hljs) return html;
@@ -43,9 +44,9 @@ function highlightCode(html) {
     } catch { return m; }
   });
 }
-const adocToHtml = (src, mode = "html", imagesdir = pid ? `/api/projects/${pid}` : "") => {
+const adocToHtml = (src, mode = "html", imagesdir = pid ? `/api/projects/${pid}` : "", mathImg = null) => {
   const html = asciidoctor.convert(src, { safe: "secure", standalone: false, attributes: { stem: "latexmath", imagesdir } });
-  return renderMath(mode === "html" ? highlightCode(html) : html, mode);
+  return renderMath(highlightCode(html), mode, mathImg); // exports are coloured too (the classes are styled by export.py)
 };
 
 const statusLabel = (s) => (["pending", "running", "done", "stale", "error"].includes(s) ? t("st_" + s) : s);
@@ -116,14 +117,39 @@ function paintProjects(select) {
 }
 
 /** A message in the middle of the window for work the user waits for (the status bar alone is easy to miss); returns the function that removes it. */
-function showWait(text) {
+function showWait(text, { cancel = null } = {}) {
   const el = document.createElement("div");
   el.className = "wait";
   el.setAttribute("role", "status");
-  el.innerHTML = '<div class="wait-card"><div class="wait-spin"></div><div class="wait-text"></div></div>';
-  el.querySelector(".wait-text").textContent = text;
+  el.innerHTML = '<div class="wait-card"><div class="wait-row"><div class="wait-spin"></div><div class="wait-text"></div></div>'
+    + '<div class="wait-bar" hidden><i></i></div><div class="wait-actions" hidden><button type="button" class="wait-cancel"></button></div></div>';
   document.body.appendChild(el);
-  return () => el.remove();
+  const done = () => el.remove();
+  /** Change the message while it is shown; `pct` (0..100) also fills the bar (without it the bar is hidden). */
+  done.set = (s, pct = null) => {
+    el.querySelector(".wait-text").textContent = s;
+    const bar = el.querySelector(".wait-bar");
+    bar.hidden = pct == null;
+    if (pct != null) bar.firstChild.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  };
+  done.set(text);
+  done.cancelled = false; // true once the user pressed the cancel button
+  if (cancel) {
+    const btn = el.querySelector(".wait-cancel");
+    btn.textContent = t("cancel");
+    el.querySelector(".wait-actions").hidden = false;
+    btn.onclick = () => { done.cancelled = true; btn.disabled = true; cancel(); };
+  }
+  return done;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+class Cancel extends Error {} // thrown where work stops because the user pressed the cancel button of a wait card
+/** Export work: the export dialog gives way to the wait card (a modal dialog would cover it) and comes back if the file is not saved. */
+function exportWait(text, cancel = null) {
+  exportDlg.close();
+  const done = showWait(text, { cancel });
+  done.back = (note = "") => { done(); $("export-note").textContent = note; exportDlg.showModal(); };
+  return done;
 }
 
 $("project").onchange = (e) => e.target.value && openProject(e.target.value);
@@ -220,6 +246,25 @@ function closeProject() {
 }
 
 const mark = (name) => performance.mark("open:" + name); // (timings of opening a project: performance.getEntriesByType("mark"))
+/** Bring an older project up to date (the server scans the PDF again for pictures) behind a card with the real progress and a cancel
+ *  button; cancelling leaves the project as it was (it is asked again the next time). Returns how many pictures were added. */
+async function upgradeProject(id) {
+  const post = (path) => api(`/api/projects/${id}/${path}`, { method: "POST" }).then((r) => r.json());
+  const wait = showWait(t("project_updating", { pct: 0 }), { cancel: () => post("upgrade/cancel").catch(() => {}) });
+  try {
+    let job = await post("upgrade");
+    while (job.state === "running") {
+      wait.set(t("project_updating", { pct: job.pct }), job.pct);
+      await sleep(250);
+      job = await (await api(`/api/projects/${id}/upgrade`)).json();
+    }
+    return job.state === "done" ? job.changed : 0;
+  } catch (err) {
+    console.warn("the project could not be updated:", err);
+    return 0;
+  } finally { wait(); }
+}
+
 async function openProject(id) {
   mark("start");
   savePref({ last_project: id }); // remembered for the next start
@@ -227,9 +272,16 @@ async function openProject(id) {
   pid = id;
   // the PDF and the translation are asked for at once with the summary (one after the other they add up)
   const docTask = pdfjsLib.getDocument({ url: `/api/projects/${id}/pdf` }).promise;
-  const adocTask = api(`/api/projects/${id}/adoc`).then((r) => r.text());
+  let adocTask = api(`/api/projects/${id}/adoc`).then((r) => r.text());
   docTask.catch(() => {}); adocTask.catch(() => {});
   info = await (await api(`/api/projects/${id}`)).json();
+  if (info.legacy) { // made by an older version: its pictures are found again first (the translation gets them), with a progress card
+    const changed = await upgradeProject(id);
+    info = await (await api(`/api/projects/${id}`)).json();
+    info.upgraded = changed;
+    adocTask = api(`/api/projects/${id}/adoc`).then((r) => r.text());
+    adocTask.catch(() => {});
+  }
   $("btn-proj-export").disabled = false;
   $("btn-proj-delete").disabled = info.running;
   lastVersion = -1;
@@ -935,6 +987,11 @@ function setStarting(on) {
   if (info) applyStatus(info);
 }
 async function startTranslate(pages) {
+  if (info.legacy) { // an older project is brought up to date first (its pictures), on a card with the progress; cancelling stops here
+    await upgradeProject(pid);
+    await openProject(pid); // (the translation and the pictures have changed)
+    if (info.legacy) { say(t("update_needed"), "info"); return; }
+  }
   say(t("starting_busy"), "busy");
   statusOwns = true;
   setStarting(true);
@@ -961,8 +1018,8 @@ $("btn-stop").onclick = () => api(`/api/projects/${pid}/stop`, { method: "POST" 
 // The page renders the whole AsciiDoc with Asciidoctor.js (as the viewer does) and splits the HTML into chapters
 // (one per top-level section) of well-formed XHTML; the server lays them out (export.py). A desktop window then asks
 // where to save (pywebview dialog); a browser just downloads.
-function exportChapters(adoc, title, mathMode) {
-  const html = adocToHtml(adoc, mathMode, "");
+function exportChapters(adoc, title, mathMode, mathImg = null) {
+  const html = adocToHtml(adoc, mathMode, "", mathImg);
   const doc = new DOMParser().parseFromString(`<div id="x">${html}</div>`, "text/html");
   const ser = new XMLSerializer();
   const wrap = (nodes) => {
@@ -1021,33 +1078,94 @@ $("btn-export").onclick = () => {
     mathAvailable = /latexmath|stem:\[|\[stem\]/.test(x);
     $("export-math").disabled = !mathAvailable;
   }).catch(() => {});
+  showPdfFont(settings.pdf_font_pt || PDF_FONT_DEFAULT);
   exportDlg.showModal();
 };
 $("export-cancel").onclick = () => exportDlg.close();
+
+// ---- text size of the exported PDF (stored in settings.json, like the viewer's font size; the server clamps it)
+const PDF_FONT_DEFAULT = 12; // PDF_FONT_PT in export.py; the server also sends it as settings.pdf_font_default
+const pdfFontDefault = () => settings.pdf_font_default || PDF_FONT_DEFAULT;
+const pdfFontRange = () => settings.pdf_font_range || [8, 20];
+function showPdfFont(pt) {
+  $("export-font").value = pt;
+  const d = pdfFontDefault();
+  $("export-font-default").disabled = pt === d;
+  $("export-font-default").title = t("export_font_default_tip", { pt: d });
+}
+/** The size typed in the export window (a number within the range, else the saved one). */
+function pdfFontPt() {
+  const [lo, hi] = pdfFontRange(), v = parseFloat($("export-font").value);
+  return Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : settings.pdf_font_pt || pdfFontDefault();
+}
+let pdfFontTimer = null;
+function savePdfFont(pt) { // pt = null: back to the default
+  settings.pdf_font_pt = pt;
+  clearTimeout(pdfFontTimer);
+  pdfFontTimer = setTimeout(() => api("/api/settings", {
+    method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pdf_font_pt: pt }) }).catch(() => {}), 400);
+}
+$("export-font").onchange = () => { const pt = pdfFontPt(); showPdfFont(pt); savePdfFont(pt === pdfFontDefault() ? null : pt); };
+$("export-font").oninput = () => { $("export-font-default").disabled = pdfFontPt() === pdfFontDefault(); };
+$("export-font-default").onclick = () => { showPdfFont(pdfFontDefault()); savePdfFont(null); };
 async function doExport(fmt) {
   const buttons = [$("export-pdf"), $("export-epub"), $("export-adoc")];
   buttons.forEach((b) => (b.disabled = true));
-  $("export-note").textContent = fmt === "adoc" ? "" : t("export_working");
+  $("export-note").textContent = "";
+  let jobId = null;
+  const stopJob = () => { if (jobId) api(`/api/export-jobs/${jobId}/cancel`, { method: "POST" }).catch(() => {}); };
+  const wait = fmt === "adoc" ? null : exportWait(t("export_working"), stopJob);
+  let waiting = !!wait;
   try {
     const title = (info.source_name || pid).replace(/\.pdf$/i, "");
     const adoc = await (await api(`/api/projects/${pid}/adoc`)).text();
+    const fontPt = pdfFontPt();
     let blob, ext = fmt, label = fmt === "adoc" ? "AsciiDoc" : fmt.toUpperCase();
     if (fmt === "adoc" && info.images > 0) { // the .adoc refers to images/…: ship both in a zip
       blob = await (await api(`/api/projects/${pid}/adoc-bundle`)).blob();
       ext = "zip"; label = t("export_adoc_zip");
     } else if (fmt === "adoc") blob = new Blob([adoc], { type: "text/plain;charset=utf-8" }); // the project's own .adoc, as is
     else {
-      const chapters = exportChapters(adoc, title, fmt === "epub" ? "mathml" : "text"); // ePUB: MathML; PDF: the TeX source
-      const r = await api(`/api/projects/${pid}/export/${fmt}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, chapters }),
-      });
-      blob = await r.blob();
+      // ePUB: MathML; PDF: pictures of the formulas (MathJax SVG, turned into PNG by the server), the TeX source if MathJax is not available
+      let math = null, chapters;
+      if (fmt === "pdf") {
+        try {
+          math = await exportMath(adoc, (i, n) => {
+            if (wait.cancelled) throw new Cancel();
+            wait.set(t("export_formulas", { i, n }), Math.round((i / n) * 100));
+          }, fontPt);
+        } catch (err) {
+          if (err instanceof Cancel) throw err;
+          console.warn("formulas stay as TeX source in the PDF:", err);
+        }
+      }
+      if (wait.cancelled) throw new Cancel();
+      chapters = exportChapters(adoc, title, fmt === "epub" ? "mathml" : math ? "img" : "text", math?.img);
+      // the layout runs on the server as a job: ask how far it is, and it can be stopped
+      jobId = (await (await api(`/api/projects/${pid}/export/${fmt}/start`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, chapters, math: math?.svgs, font_pt: fontPt }),
+      })).json()).job;
+      if (wait.cancelled) { stopJob(); throw new Cancel(); }
+      for (;;) {
+        const st = await (await api(`/api/export-jobs/${jobId}`)).json();
+        if (st.state === "cancelled") throw new Cancel();
+        if (st.state === "error") throw new Error(st.error);
+        if (st.state === "done") break;
+        const text = { pictures: "export_pictures", math: "export_math_pics", layout: "export_layout", finish: "export_finish" }[st.phase];
+        wait.set(text ? t(text, { pct: st.pct, pages: st.pages }) : t("export_working"), ["pictures", "math", "layout"].includes(st.phase) ? st.pct : null);
+        await sleep(250);
+      }
+      blob = await (await api(`/api/export-jobs/${jobId}/file?fmt=${fmt}`)).blob();
     }
+    if (waiting) { wait(); waiting = false; } // the file is ready: the card gives way to the save dialog
     const saved = await saveBlob(blob, `${title.replace(/[\\/:*?"<>|]/g, "_")}.${ext}`);
     if (saved) { exportDlg.close(); say(t("exported", { label, path: saved }), "ok"); }
+    else if (wait) exportDlg.showModal(); // not saved (cancelled): back to the export dialog
     else $("export-note").textContent = "";
   } catch (err) {
-    $("export-note").textContent = t("export_fail", { err: err.message });
+    const note = err instanceof Cancel ? "" : t("export_fail", { err: err.message }); // cancelled: back to the dialog without a message
+    if (waiting) { wait.back(note); waiting = false; }
+    else $("export-note").textContent = note;
   } finally { buttons.forEach((b) => (b.disabled = false)); }
 }
 $("export-pdf").onclick = () => doExport("pdf");
@@ -1057,14 +1175,18 @@ $("export-images").onclick = async () => {
   const buttons = [$("export-pdf"), $("export-epub"), $("export-adoc"), $("export-images"), $("export-math")];
   buttons.forEach((b) => (b.disabled = true));
   $("export-note").textContent = "";
+  const wait = exportWait(t("export_working"));
+  let waiting = true;
   try {
     const blob = await (await api(`/api/projects/${pid}/images-zip`)).blob();
     const title = (info.source_name || pid).replace(/\.pdf$/i, "").replace(/[\\/:*?"<>|]/g, "_");
+    wait(); waiting = false;
     const saved = await saveBlob(blob, `${title}-images.zip`);
     if (saved) { exportDlg.close(); say(t("exported", { label: t("img_zip_label"), path: saved }), "ok"); }
-    else $("export-note").textContent = "";
+    else exportDlg.showModal();
   } catch (err) {
-    $("export-note").textContent = t("export_fail", { err: err.message });
+    const note = err instanceof Cancel ? "" : t("export_fail", { err: err.message });
+    if (waiting) wait.back(note); else $("export-note").textContent = note;
   } finally { buttons.forEach((b) => (b.disabled = false)); $("export-images").disabled = !(info.images > 0); $("export-math").disabled = !mathAvailable; }
 };
 
@@ -1145,6 +1267,41 @@ async function texToSvg(tex, display) {
   const text = new XMLSerializer().serializeToString(svg).replace(/currentColor/g, "#000000");
   return `<?xml version="1.0" encoding="UTF-8"?>\n${text}\n`;
 }
+const PDF_TEXT_WIDTH = 470; // the PDF's lines are about 483 pt wide
+/** Every formula of the translation as a picture for the PDF: {svgs: {name: svg text}, img: (tex, display) => html for the page}.
+ *  `fontPt`: the text size of the PDF; MathJax's ex is half an em, so a formula is drawn at fontPt / 2 points per ex. */
+async function exportMath(adoc, onProgress = null, fontPt = PDF_FONT_DEFAULT) {
+  const PT_PER_EX = fontPt / 2;
+  const raw = asciidoctor.convert(adoc, { safe: "secure", standalone: false, attributes: { stem: "latexmath", imagesdir: "" } });
+  const found = formulasOf(raw);
+  if (!found.length) return null;
+  const MJ = await loadMathJax();
+  const svgs = {}, info = new Map();
+  for (const [i, f] of found.entries()) {
+    const key = (f.display ? "D" : "I") + f.tex;
+    if (info.has(key)) continue;
+    if (onProgress && i % 10 === 0) { onProgress(i + 1, found.length); await new Promise((r) => setTimeout(r)); } // keep the card moving
+    try {
+      const svg = MJ.tex2svg(f.tex, { display: f.display }).querySelector("svg");
+      svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+      const ex = (v) => parseFloat(v) || 0;
+      const w = ex(svg.getAttribute("width")), va = ex((svg.getAttribute("style") || "").replace(/.*vertical-align:\s*(-?[\d.]+)ex.*/, "$1"));
+      for (const k of ["style", "role", "focusable", "aria-hidden"]) svg.removeAttribute(k);
+      const name = "m" + String(info.size + 1).padStart(4, "0");
+      svgs[name] = new XMLSerializer().serializeToString(svg).replace(/currentColor/g, "#000000");
+      let width = w * PT_PER_EX;
+      const scale = width > PDF_TEXT_WIDTH ? PDF_TEXT_WIDTH / width : 1; // a too wide formula shrinks to the page
+      info.set(key, { name, width: width * scale, va: va * PT_PER_EX * scale });
+    } catch { /* this formula stays as TeX source */ }
+  }
+  const img = (tex, display) => {
+    const m = info.get((display ? "D" : "I") + tex);
+    if (!m) return display ? `<p><code class="math">${escapeHtml(tex)}</code></p>` : `<code class="math">${escapeHtml(tex)}</code>`;
+    const tag = `<img class="math" src="math/${m.name}.svg" width="${m.width.toFixed(1)}" alt="" style="vertical-align: ${m.va.toFixed(2)}pt"/>`;
+    return display ? `<p class="mathdisp">${tag}</p>` : tag;
+  };
+  return { svgs, img };
+}
 const formulaName = (page, i) => `p${String(page).padStart(3, "0")}-eq${i}.svg`;
 /** [{tex, display}] of an HTML string, in document order (same scan as renderMath: not inside <pre> / <code>). */
 function formulasOf(html) {
@@ -1179,22 +1336,28 @@ async function pageFormulas() { // every formula of the saved translation, named
 $("export-math").onclick = async () => {
   const buttons = [$("export-pdf"), $("export-epub"), $("export-adoc"), $("export-images"), $("export-math")];
   buttons.forEach((b) => (b.disabled = true));
+  const wait = exportWait(t("export_working"), () => {}); // (the loop below sees `wait.cancelled`)
+  let waiting = true;
   try {
     const list = await pageFormulas();
-    if (!list.length) { $("export-note").textContent = t("no_formulas"); return; }
+    if (!list.length) { wait.back(t("no_formulas")); waiting = false; return; }
     const files = [];
     for (const [i, f] of list.entries()) {
-      $("export-note").textContent = t("math_working", { i: i + 1, n: list.length });
+      if (wait.cancelled) throw new Cancel();
+      wait.set(t("math_working", { i: i + 1, n: list.length }), Math.round((i / list.length) * 100));
       files.push({ name: f.name, svg: await texToSvg(f.tex, f.display) });
-      if (i % 20 === 19) await new Promise((r) => setTimeout(r)); // let the dialog repaint
+      if (i % 20 === 19) await sleep(0); // let the card repaint
     }
     const r = await api(`/api/projects/${pid}/formulas-zip`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ files }) });
     const title = (info.source_name || pid).replace(/\.pdf$/i, "").replace(/[\\/:*?"<>|]/g, "_");
-    const saved = await saveBlob(await r.blob(), `${title}-formulas.zip`);
+    const blob = await r.blob();
+    wait(); waiting = false;
+    const saved = await saveBlob(blob, `${title}-formulas.zip`);
     if (saved) { exportDlg.close(); say(t("exported", { label: t("math_zip_label"), path: saved }), "ok"); }
-    else $("export-note").textContent = "";
+    else exportDlg.showModal();
   } catch (err) {
-    $("export-note").textContent = t("export_fail", { err: err.message });
+    const note = err instanceof Cancel ? "" : t("export_fail", { err: err.message });
+    if (waiting) wait.back(note); else $("export-note").textContent = note;
   } finally { buttons.forEach((b) => (b.disabled = false)); $("export-images").disabled = !(info.images > 0); $("export-math").disabled = !mathAvailable; }
 };
 

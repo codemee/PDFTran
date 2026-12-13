@@ -71,7 +71,7 @@ _IMG_MARK = re.compile(r"[ \t]*\[IMG:([\w.\-]+)\][ \t]*")
 _CAPTION = re.compile(r"[\s*_]*(?:圖|Figure|Fig\.?)\s*\d", re.IGNORECASE)  # "圖 1.7：…", "Figure 1.7 …"
 _CAPTION_NUMBER = re.compile(r"[\s*_]*(?:圖|Figure|Fig\.?)\s*(\d+(?:\s*[.\-–—−]\s*\d+)*)", re.IGNORECASE)
 PLAN_VERSION = 2  # 1: only the last block of a page can be an unfinished paragraph; 2: figures, captions and footnotes below it are skipped
-IMAGES_VERSION = 9  # 1: raster pictures only; 2: + vector figures found through their captions (PNG); 3: vector figures as SVG, + text inside figures; 4: + narrow tall vector figures; 5: figure blocks moved in front of bold captions ("*圖 3.2*"); 6: figures made of hairlines (arrows, dimension lines); 7: running heads no longer drawn into figures, small pseudocode boxes belong to the figure; 8: + page-sized diagrams without a "Figure N" caption (family trees, timelines); 9: small pictures and symbols kept (only dots, rules and inline symbols are left out), a repeated picture only counts as decoration when it comes back in the same place, vector drawings recognised by how they are drawn (curves, slanted lines) with or without a caption
+IMAGES_VERSION = 10  # 1: raster pictures only; 2: + vector figures found through their captions (PNG); 3: vector figures as SVG, + text inside figures; 4: + narrow tall vector figures; 5: figure blocks moved in front of bold captions ("*圖 3.2*"); 6: figures made of hairlines (arrows, dimension lines); 7: running heads no longer drawn into figures, small pseudocode boxes belong to the figure; 8: + page-sized diagrams without a "Figure N" caption (family trees, timelines); 9: small pictures and symbols kept (only dots, rules and inline symbols are left out), a repeated picture only counts as decoration when it comes back in the same place, vector drawings recognised by how they are drawn (curves, slanted lines) with or without a caption
 
 
 def insert_image_blocks(text: str, names: list[str], anchors: dict[str, str] | None = None) -> str:
@@ -393,7 +393,7 @@ class Project:
         """Remove what a project that is not finished left on disk."""
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def _read_isolated(self, report: Callable[[float], None]) -> tuple[list[list[Paragraph]], dict]:
+    def _read_isolated(self, report: Callable[[float], None], cancel: threading.Event | None = None) -> tuple[list[list[Paragraph]], dict]:
         """`extract_pages` in a child process. PyMuPDF holds Python's global lock while it works, so in a thread a big book
         (a minute or more) would starve the web server: the window would not even load its PDF. The child reports how far
         it is over a pipe; cancelling ends it at once."""
@@ -402,9 +402,10 @@ class Project:
         proc = ctx.Process(target=_read_in_child, args=(child, str(self.pdf_path), str(self.dir / "images")), daemon=True)
         proc.start()
         child.close()
+        stop = cancel if cancel is not None else self.cancel
         try:
             while True:
-                if self.cancel.is_set():
+                if stop.is_set():
                     raise Cancelled()
                 if not parent.poll(0.1):
                     if not proc.is_alive() and not parent.poll(0):
@@ -531,9 +532,11 @@ class Project:
             self.save()
             return True
 
-    def upgrade_images(self) -> int:
+    def upgrade_images(self, progress: Callable[[float], None] | None = None, cancel: threading.Event | None = None,
+                       isolated: bool = False) -> int:
         """Bring an older project up to date with the picture extraction. Returns how many pictures were added or
-        converted.
+        converted. `progress(fraction)` tells how far the PDF scan is; setting `cancel` stops it (raises `Cancelled`, the
+        project stays as it was). `isolated`: the scan runs in a child process (see `_read_isolated`).
 
         The PDF is scanned again. A picture a page does not have yet is saved, its marker goes into the page's source
         (so a re-translation places it) and, if the page is translated already, an image block goes into the
@@ -544,11 +547,26 @@ class Project:
         with self.lock:
             if self.running or not self.legacy:
                 return 0
-            try:
-                skipped: dict = {}
-                fresh = extract_pages(self.pdf_path, self.dir / "images", skipped)
-            except Exception as e:  # noqa: BLE001 - the project still works without pictures
-                print(f"cannot extract the pictures of {self.id}: {type(e).__name__}: {e}", file=sys.stderr)
+
+        def step(fraction: float) -> None:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled()
+            if progress:
+                progress(fraction)
+
+        try:  # (the scan is slow: it runs without the lock, so the project can still be read meanwhile)
+            skipped: dict = {}
+            if isolated:
+                fresh, skipped = self._read_isolated(step, cancel)
+            else:
+                fresh = extract_pages(self.pdf_path, self.dir / "images", skipped, step)
+        except Cancelled:
+            raise
+        except Exception as e:  # noqa: BLE001 - the project still works without pictures
+            print(f"cannot extract the pictures of {self.id}: {type(e).__name__}: {e}", file=sys.stderr)
+            return 0
+        with self.lock:
+            if self.running or not self.legacy:
                 return 0
             changed = 0
             stem = lambda n: n.rsplit(".", 1)[0]  # noqa: E731

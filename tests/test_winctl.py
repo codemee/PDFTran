@@ -265,3 +265,22 @@ def test_set_unsaved_limits_message_length():
     a = desktop._DesktopApi(True)
     a.set_unsaved("y" * 1000)
     assert len(a._unsaved) == 300
+
+def test_free_port_skips_the_ports_the_window_refuses_to_open(monkeypatch):
+    ports = iter([2049, 6000, 6667, 50123])  # the system may hand out a port Chromium blocks (ERR_UNSAFE_PORT)
+
+    class FakeSocket:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def bind(self, addr):
+            pass
+
+        def getsockname(self):
+            return ("127.0.0.1", next(ports))
+
+    monkeypatch.setattr(desktop.socket, "socket", lambda *a, **k: FakeSocket())
+    assert desktop._free_port() == 50123

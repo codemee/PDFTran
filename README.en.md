@@ -18,7 +18,7 @@ Translate text-based PDFs into **Traditional Chinese AsciiDoc**, and review them
 | AsciiDoc output | Source pages are marked with `// @page N` comments, usable by any AsciiDoc tool |
 | Picture extraction | **Pictures in the PDF (photos, screenshots, illustrations) are extracted** and placed in the translation where they were in the original; preview, export and backups carry them along |
 | LaTeX formula preview | Maths (LaTeX) in the translation is **drawn as typeset formulas**, inline and display, offline |
-| Export | One click exports the translation as a **PDF with bookmarks and page numbers**, an **ePUB** that e-readers can reflow, or the raw **AsciiDoc** |
+| Export | One click exports the translation as a **PDF with bookmarks and page numbers** (adjustable text size, 12 pt by default with a "Default" button; table headers repeat across pages; layout shows progress and can be cancelled), an **ePUB** that e-readers can reflow, or the raw **AsciiDoc** |
 | Resume | Re-open later and continue from the first unfinished page |
 
 ## Install
@@ -198,11 +198,11 @@ LaTeX formulas in the translation are drawn with the bundled [KaTeX](https://kat
 - Formulas extracted from a PDF are often loose symbols; the model rebuilds them as LaTeX from context and keeps the original text when unsure. **Turning on "attach the whole page picture"** helps a lot, since the model can see the formula.
 - A bad formula shows its faulty part in red and never breaks the page; `\(…\)` inside code blocks or inline code is not treated as maths.
 - **Editor**: display formulas are drawn live (click to edit the source); inline formulas inside a paragraph show as `latexmath:[…]` source while editing and become formulas in the viewer once saved.
-- **Export**: ePUB embeds MathML (readers that support it draw formulas); PDF cannot typeset formulas yet, so it shows the LaTeX source (purple monospace).
+- **Export**: ePUB embeds MathML (readers that support it draw formulas); the PDF draws every formula as a picture (MathJax; inline ones sit on the text baseline, too-wide ones shrink to the page width) and falls back to the LaTeX source (purple monospace) only for a formula that cannot be drawn.
 
 ### Code syntax colouring
 
-While translating, the model labels code blocks with their language (`[source,python]` and the like), and the **preview** colours such blocks accordingly (bundled [highlight.js](https://highlightjs.org/), no network needed; separate colours for the light and dark themes). A block without a language, or with one that is not known, stays plain text instead of being guessed; exported PDF / ePUB are not coloured. Pages translated before this feature have no language label: re-translate the page, or switch the editor to the AsciiDoc source and add a `[source,python]` line above the `----`.
+While translating, the model labels code blocks with their language (`[source,python]` and the like), and the **preview** colours such blocks accordingly (bundled [highlight.js](https://highlightjs.org/), no network needed; separate colours for the light and dark themes). A block without a language, or with one that is not known, stays plain text instead of being guessed; exported PDF / ePUB are coloured too. Pages translated before this feature have no language label: re-translate the page, or switch the editor to the AsciiDoc source and add a `[source,python]` line above the `----`.
 
 ### Status bar
 
