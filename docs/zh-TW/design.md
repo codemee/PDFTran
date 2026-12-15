@@ -29,7 +29,7 @@ PDF ──extract──▶ 每頁段落 ──plan_pages──▶ 每頁 { own, 
 | `export.py` | 匯出：把前端送來的章節 XHTML 排成 PDF（PyMuPDF `Story`，內建 CJK 後備字型，標題→書籤，再用 `subset_fonts` 縮小字型）或 EPUB 3（zip：nav＋ncx，每章一檔） |
 | `archive.py` | 專案封存：`pack` 把專案資料夾（`source.pdf`、`state.json`、`glossary.json`、`.adoc`）打成 zip；`unpack` 驗證後建立**新**專案（`state.json` 欄位與型別、PDF 頁數須等於記錄頁數、`running` 頁回到 `pending`、名稱重複加 `-2`、失敗不留殘檔）；`delete` 只刪 `projects/` 底下確實是專案的資料夾 |
 | `server.py` / `cli.py` | Web API 與命令列 |
-| `static/` | 前端（無 build 步驟；PDF.js 6.x、Asciidoctor.js 2.2.8 放在 `vendor/`） |
+| `static/` | 前端（無 build 步驟；PDF.js 6.x、Asciidoctor.js 2.2.8 放在 `vendor/`；PDF.js 的解碼器 `vendor/pdfjs-wasm/`〔取自 pdfjs-dist 6.5.438 的 `wasm/`，含授權檔〕由 `getDocument({wasmUrl})` 指定，缺了它 JPEG 2000（`JPXDecode`）、JBIG2 的圖在原文側畫不出來，升級 PDF.js 時要一起換） |
 
 ## 送給模型的內容
 

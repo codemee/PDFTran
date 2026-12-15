@@ -271,7 +271,7 @@ async function openProject(id) {
   if (es) es.close();
   pid = id;
   // the PDF and the translation are asked for at once with the summary (one after the other they add up)
-  const docTask = pdfjsLib.getDocument({ url: `/api/projects/${id}/pdf` }).promise;
+  const docTask = pdfjsLib.getDocument({ url: `/api/projects/${id}/pdf`, wasmUrl: "./vendor/pdfjs-wasm/" }).promise;
   let adocTask = api(`/api/projects/${id}/adoc`).then((r) => r.text());
   docTask.catch(() => {}); adocTask.catch(() => {});
   info = await (await api(`/api/projects/${id}`)).json();

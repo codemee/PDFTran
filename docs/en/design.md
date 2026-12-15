@@ -29,7 +29,7 @@ PDF ──extract──▶ paragraphs per page ──plan_pages──▶ per pag
 | `export.py` | Export: lays out the chapter XHTML sent by the page as a PDF (PyMuPDF `Story` with its built-in CJK fallback font; headings → bookmarks; `subset_fonts` shrinks the font) or an EPUB 3 (zip: nav + ncx, one file per chapter) |
 | `archive.py` | Project archives: `pack` zips the project folder (`source.pdf`, `state.json`, `glossary.json`, `.adoc`); `unpack` validates and creates a **new** project (`state.json` fields and types, the PDF's page count must equal the recorded one, `running` pages go back to `pending`, a clashing name gets `-2`, a failure leaves no files behind); `delete` only removes a folder under `projects/` that really is a project |
 | `server.py` / `cli.py` | Web API and command line |
-| `static/` | Frontend (no build step; PDF.js 6.x and Asciidoctor.js 2.2.8 vendored in `vendor/`) |
+| `static/` | Frontend (no build step; PDF.js 6.x and Asciidoctor.js 2.2.8 vendored in `vendor/`; PDF.js |
 
 ## What the model receives
 
