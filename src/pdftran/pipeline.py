@@ -71,7 +71,7 @@ _IMG_MARK = re.compile(r"[ \t]*\[IMG:([\w.\-]+)\][ \t]*")
 _CAPTION = re.compile(r"[\s*_]*(?:圖|Figure|Fig\.?)\s*\d", re.IGNORECASE)  # "圖 1.7：…", "Figure 1.7 …"
 _CAPTION_NUMBER = re.compile(r"[\s*_]*(?:圖|Figure|Fig\.?)\s*(\d+(?:\s*[.\-–—−]\s*\d+)*)", re.IGNORECASE)
 PLAN_VERSION = 2  # 1: only the last block of a page can be an unfinished paragraph; 2: figures, captions and footnotes below it are skipped
-IMAGES_VERSION = 10  # 1: raster pictures only; 2: + vector figures found through their captions (PNG); 3: vector figures as SVG, + text inside figures; 4: + narrow tall vector figures; 5: figure blocks moved in front of bold captions ("*圖 3.2*"); 6: figures made of hairlines (arrows, dimension lines); 7: running heads no longer drawn into figures, small pseudocode boxes belong to the figure; 8: + page-sized diagrams without a "Figure N" caption (family trees, timelines); 9: small pictures and symbols kept (only dots, rules and inline symbols are left out), a repeated picture only counts as decoration when it comes back in the same place, vector drawings recognised by how they are drawn (curves, slanted lines) with or without a caption
+IMAGES_VERSION = 15  # 15: figure texts refreshed, pages lacking their translation marked stale; 14: figure captions with a symbol after the number are captions (not carried to the next page); 13: pieces of a merged figure left by older versions are removed; 12: a note of up to 120 characters in a figure is not running text; 11: small pictures and lines forming one figure are merged; 1: raster pictures only; 2: + vector figures found through their captions (PNG); 3: vector figures as SVG, + text inside figures; 4: + narrow tall vector figures; 5: figure blocks moved in front of bold captions ("*圖 3.2*"); 6: figures made of hairlines (arrows, dimension lines); 7: running heads no longer drawn into figures, small pseudocode boxes belong to the figure; 8: + page-sized diagrams without a "Figure N" caption (family trees, timelines); 9: small pictures and symbols kept (only dots, rules and inline symbols are left out), a repeated picture only counts as decoration when it comes back in the same place, vector drawings recognised by how they are drawn (curves, slanted lines) with or without a caption
 
 
 def insert_image_blocks(text: str, names: list[str], anchors: dict[str, str] | None = None) -> str:
@@ -581,7 +581,8 @@ class Project:
                     if old == pic.image:  # the same picture: just the figure texts are new
                         for o in own:
                             if o.get("image") == old:
-                                o["labels"] = o.get("labels") or pic.labels
+                                o["y0"], o["y1"] = pic.y0, pic.y1  # (the picture may have grown: pieces merged into it)
+                                o["labels"] = pic.labels
                                 o["caption"] = o.get("caption") or pic.caption
                     elif old:  # the same figure in another format (PNG -> SVG): switch over
                         page["translation"] = page["translation"].replace(f"images/{old}[", f"images/{pic.image}[")
@@ -603,14 +604,50 @@ class Project:
                         page["translation"] = insert_image_at(
                             page["translation"], pic.image, ratio, normalize_caption_number(pic.caption), before, after
                         )
+                fresh_stems = {stem(p.image) for p in pics}
+                for o in [o for o in own if o.get("image") and not o.get("manual") and stem(o["image"]) not in fresh_stems]:
+                    # a picture the new detection no longer has, lying inside one it has: it was a piece of that figure
+                    if any(_span_overlap(o["y0"], o["y1"], p.y0, p.y1) >= 0.9 and p.y0 - 1 <= o["y0"] and o["y1"] <= p.y1 + 1 for p in pics):
+                        own.remove(o)
+                        page["translation"] = remove_image_blocks(page["translation"], o["image"])
+                        (self.dir / "images" / o["image"]).unlink(missing_ok=True)
+                        changed += 1
                 if page["translation"]:
                     page["translation"] = relocate_images(page["translation"], {p.image: p.caption for p in pics if p.caption})
                 page["images"] = [p.image for p in pics] + [m["image"] for m in marked]
                 changed += len(new)
+                if page["status"] == "done" and LEGEND_TITLE not in page["translation"] and any(
+                    o.get("image") and o.get("labels") for o in own
+                ):  # translated before the texts in figures were: they are translated when the page is translated again
+                    _mark_stale(page, {"k": "figure_labels"})
+            changed += self._return_captions(fresh)
             self.state["images_version"] = IMAGES_VERSION
             self.state["skipped_images"] = skipped
             self.save()
             return changed
+
+    def _return_captions(self, fresh: list[list]) -> int:
+        """Older versions did not know every figure caption ("Figure 1.5 ♦ DSL access": the ♦ came through as a control
+        character), took it for an unfinished paragraph and carried it to the next page: it was translated twice. Give such
+        a caption back to the page it stands on (the translation there gets it if it lacks it) and drop it from the next page."""
+        fixed = 0
+        for k in range(1, len(self.pages)):
+            prev, nxt = self.pages[k - 1], self.pages[k]
+            text = nxt.get("carry_in")
+            num = caption_number(text) if text else None
+            if not num or nxt.get("carry_origin") != k:
+                continue
+            cap = next((p for p in fresh[k - 1] if not p.image and caption_number(p.text) == num), None)
+            if cap is None:
+                continue
+            if not any(o.get("text") == cap.text for o in prev["own"]):
+                at = next((j for j, o in enumerate(prev["own"]) if o.get("y0", 0) > cap.y0 + 2), len(prev["own"]))
+                prev["own"].insert(at, cap.to_dict())
+            if nxt.get("carry_translation") and not re.search(rf"^[\s*_]*圖\s*{re.escape(num)}(?!\d)", prev["translation"], re.M):
+                prev["translation"] = prev["translation"].rstrip() + "\n\n" + nxt["carry_translation"]
+            nxt["carry_in"] = nxt["carry_origin"] = nxt["carry_translation"] = None
+            fixed += 1
+        return fixed
 
     # ---- figures marked by hand --------------------------------------
     def _hide_inside(self, own: list[dict], raw: list[dict], region: pymupdf.Rect) -> list[dict]:

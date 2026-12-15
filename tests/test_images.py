@@ -56,6 +56,31 @@ def test_extracts_real_figures_only_in_reading_order(pdf_with_images, tmp_path):
     assert [f.name for f in (tmp_path / "images").iterdir()] == ["p001-1.png"]
 
 
+def test_small_icons_joined_by_lines_are_one_figure(tmp_path):
+    """A network diagram made of several small pictures and the lines between them is one figure, not one per icon."""
+    doc = pymupdf.open()
+    p = doc.new_page(width=420, height=595)
+    p.insert_textbox(pymupdf.Rect(50, 60, 370, 120), "A paragraph above the figure. It ends here.", fontsize=11)
+    for k in range(4):
+        y = 150 + k * 60
+        p.insert_image(pymupdf.Rect(150, y, 190, y + 30), stream=_picture(40, 30, k))
+        if k:
+            p.draw_line((170, y - 30), (170, y))     # the line from the icon above
+    p.insert_textbox(pymupdf.Rect(50, 390, 370, 420), "Figure 1.5 Access network.", fontsize=10)
+    path = tmp_path / "icons.pdf"
+    doc.save(path)
+    pages = extract_pages(path, tmp_path / "images")
+    figs = [q for q in pages[0] if q.image]
+    assert len(figs) == 1
+    assert not any(q.image for q in pages[0] if "Figure 1.5" in q.text)
+
+
+def test_caption_with_a_symbol_after_the_number_is_a_caption():
+    assert extract.caption_number("Figure 1.5 \x02 DSL Internet access") == "1.5"   # the ♦ comes through as a control character
+    assert extract.caption_number("Figure 1.5 ♦ DSL Internet access") == "1.5"
+    assert extract.caption_number("Figure 1.5 shows the DSL link and how it is used in homes.") is None
+
+
 def test_without_images_dir_nothing_is_extracted(pdf_with_images):
     assert not any(p.image for page in extract_pages(pdf_with_images) for p in page)
 

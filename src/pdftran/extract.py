@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import statistics
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, asdict, field
 from pathlib import Path
@@ -112,12 +113,19 @@ INLINE_PNG_LIMIT = 600_000  # bytes: a bigger PNG is saved as a JPEG instead
 
 LABEL_MAX_CHARS = 60  # a short text block lying inside a picture is one of its labels (axis ticks, legend…)
 LABEL_TOLERANCE = 3.0  # pt
+NOTE_MAX_CHARS = 120  # a note in a figure: up to this long, if set smaller than NOTE_TEXT_SIZE of the body size
+NOTE_TEXT_SIZE = 0.85
 FIGURE_TEXT_SIZE = 0.75  # text set smaller than this share of the body size and lying in a figure is part of it, however long
 
 
 def _is_figure_text(b: dict, body: float) -> bool:
     """A block that may belong to a figure: short, or set small (labels, a pseudocode box inside the drawing)."""
-    return len(b["text"]) <= LABEL_MAX_CHARS or (body > 0 and 0 < b["size"] <= body * FIGURE_TEXT_SIZE)
+    if len(b["text"]) <= LABEL_MAX_CHARS:
+        return True
+    if body <= 0 or b["size"] <= 0:
+        return False
+    # small print, or a short note (a few lines) set a bit smaller than the body: "Existing phone line: 0-4KHz phone; …"
+    return b["size"] <= body * FIGURE_TEXT_SIZE or (len(b["text"]) <= NOTE_MAX_CHARS and b["size"] <= body * NOTE_TEXT_SIZE)
 
 
 Picture = tuple[float, float, float, float, str, str, list]  # (y0, y1, x0, x1, file name, caption number, labels)
@@ -157,7 +165,8 @@ def caption_number(text: str) -> str | None:
     if rest:
         first, after = rest[0], rest.lstrip()[:1]
         separated = first in "    :：.．—–-"
-        word_start = first.isspace() and (after == "" or after.isupper() or ord(after) > 0x2E7F)
+        # (a separator glyph - a ♦ or ■ after the number - may come through as a control character or a symbol)
+        word_start = first.isspace() and (after == "" or after.isupper() or ord(after) > 0x2E7F or unicodedata.category(after)[0] in "CS")
         if not (separated or word_start):
             return None
     return normalize_caption_number(m.group(1))
@@ -491,6 +500,62 @@ def _place_key(im: dict) -> tuple:
     return (im["xref"], round(x0 / REPEAT_GRID), round(y0 / REPEAT_GRID))
 
 
+def _merge_rasters(page, kept: list[tuple[pymupdf.Rect, dict]], blocks: list[dict], body: float) -> list[tuple[pymupdf.Rect, dict, int]]:
+    """Pictures that are parts of one figure (a network diagram made of many small icons and the lines between them) become one.
+
+    Raster pictures and vector drawings lying within `GROW_GAP` of each other are chained together; a chain holding two or
+    more raster pictures is one figure (unless running text lies in it: then it is a page area, not a figure). Returns
+    (rectangle, image info, number of pictures in it); a picture that stands alone is returned as it is (count 1)."""
+    if len(kept) < 2:
+        return [(r, im, 1) for r, im in kept]
+    try:  # the single strokes, not `cluster_drawings`: its clusters can swallow the text around the figure
+        prect = page.rect
+        drawings = [pymupdf.Rect(d["rect"]) + (-.5, -.5, .5, .5) for d in page.get_drawings()]
+        # the caption's own ornaments (a ♦, a rule under it) are not the figure's
+        captions = [_rect(b) + (0, -4, 0, 8) for b in blocks if caption_number(b["text"])]
+        drawings = [c for c in drawings if c.width * c.height < DRAWING_MAX_SHARE * prect.width * prect.height
+                    and not _has_prose(c, blocks, None, body) and not any(not (c & k).is_empty for k in captions)]
+    except Exception:  # noqa: BLE001
+        drawings = []
+    nodes: list[list] = [[pymupdf.Rect(r), [(r, im)]] for r, im in kept]  # [rectangle, pictures in it]
+    for _ in range(30):
+        changed = False
+        a = 0
+        while a < len(nodes):  # groups that came within reach of each other are one
+            b = a + 1
+            while b < len(nodes):
+                if _distance(nodes[a][0], nodes[b][0]) <= GROW_GAP:
+                    nodes[a][0] |= nodes[b][0]
+                    nodes[a][1] += nodes[b][1]
+                    del nodes[b]
+                    changed = True
+                else:
+                    b += 1
+            a += 1
+        rest = []
+        for d in drawings:  # a stroke near a group belongs to it
+            near = next((n for n in nodes if _distance(n[0], d) <= GROW_GAP), None)
+            if near is None:
+                rest.append(d)
+            else:
+                near[0] |= d
+                changed = True
+        drawings = rest
+        if not changed:
+            break
+    out: list[tuple[pymupdf.Rect, dict, int]] = []
+    for rect, members in nodes:
+        if len(members) == 1:
+            out.append((members[0][0], members[0][1], 1))
+        elif len(members) > 1:
+            if _has_prose(rect, blocks, None, body):
+                out.extend((r, im, 1) for r, im in members)
+            else:
+                out.append((rect & page.rect, members[0][1], len(members)))
+    out.sort(key=lambda t: (t[0].y0, t[0].x0))
+    return out
+
+
 def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict]], body: float, stats: dict | None = None,
                     checkpoint: Callable[[float], None] | None = None) -> list[list[Picture]]:
     """Save the pictures of every page; per page a list of (y0, y1, x0, x1, file name, caption number), top to bottom.
@@ -531,6 +596,7 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
         page_rect, found, out = page.rect, infos[i], []
         caps = [(b, n) for b in raw[i] if (n := caption_number(b["text"]))]
         taken: list[pymupdf.Rect] = []
+        kept: list[tuple[pymupdf.Rect, dict]] = []
         for im in found:
             r = pymupdf.Rect(im["bbox"]) & page_rect
             if r.is_empty:
@@ -548,12 +614,30 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
                 continue
             if _in_band({"y0": r.y0, "y1": r.y1}, page_rect.height):
                 continue
+            kept.append((r, im))
+        for r, im, parts in _merge_rasters(page, kept, raw[i], body):
             try:
-                native = max(im.get("width") or 0, im.get("height") or 0)
-                zoom = min(4.0, max(1.0, native / max(r.width, r.height) if native else 2.0))
-                zoom = min(zoom, MAX_IMAGE_EDGE / max(r.width, r.height))
-                pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=r, alpha=False)
-                name = _save_pixmap(pix, images_dir, f"p{i + 1:03d}-{len(taken) + 1}")
+                if parts > 1:  # several small pictures and their connecting lines: one figure, drawn as it is on the page
+                    clip = (r + (-3, -3, 3, 3)) & page_rect
+                    mid = (r.y0 + r.y1) / 2
+                    for cap, _num in caps:  # the caption stays text
+                        cr = _rect(cap)
+                        if not _x_near(r, cr):
+                            continue
+                        if cr.y0 >= mid and cr.y0 - r.y1 <= CAPTION_GAP:
+                            clip.y1 = min(clip.y1, cr.y0 - 0.5)
+                        elif cr.y1 <= mid and r.y0 - cr.y1 <= CAPTION_GAP:
+                            clip.y0 = max(clip.y0, cr.y1 + 0.5)
+                    r = pymupdf.Rect(r.x0, max(r.y0, clip.y0), r.x1, min(r.y1, clip.y1))  # the picture's span ends at the caption
+                    name = save_region(doc, page, clip, images_dir, f"p{i + 1:03d}-{len(taken) + 1}")
+                    if name is None:
+                        continue
+                else:
+                    native = max(im.get("width") or 0, im.get("height") or 0)
+                    zoom = min(4.0, max(1.0, native / max(r.width, r.height) if native else 2.0))
+                    zoom = min(zoom, MAX_IMAGE_EDGE / max(r.width, r.height))
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=r, alpha=False)
+                    name = _save_pixmap(pix, images_dir, f"p{i + 1:03d}-{len(taken) + 1}")
             except Exception:  # noqa: BLE001 - skip this picture, keep the rest
                 continue
             taken.append(r)
