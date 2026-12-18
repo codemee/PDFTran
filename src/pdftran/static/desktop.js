@@ -104,10 +104,12 @@
   const unsavedMsg = () => t("unsaved_close"); // read when needed: the UI language can change
   const hasUnsaved = () => !!(window.pdftranHasUnsaved && window.pdftranHasUnsaved());
   window.askLeaveThenClose = () => {
-    // Asynchronous: the backend waits for this call to return, and confirm() blocks until the user answers.
-    setTimeout(() => { if (confirm(unsavedMsg())) api.window_close(); }, 0);
+    // Asynchronous: the backend waits for this call to return, so the question is asked after it.
+    setTimeout(async () => { if (await askClose()) api.window_close(); }, 0);
     return true;
   };
+  // the page's own dialog (access keys, see ui.js); the system confirm() only if the page has not set it up
+  const askClose = () => (window.pdftranAskClose ? window.pdftranAskClose() : Promise.resolve(confirm(unsavedMsg())));
 
   window.repaintDesktop = () => { if (maxBtn) maxBtn.setAttribute("aria-label", t(maximized ? "win_restore" : "win_max")); };
 
@@ -131,7 +133,7 @@
     setupResize();
     $("win-min").addEventListener("click", () => api.window_minimize());
     maxBtn.addEventListener("click", toggleMax);
-    $("win-close").addEventListener("click", () => { if (!hasUnsaved() || confirm(unsavedMsg())) api.window_close(); });
+    $("win-close").addEventListener("click", async () => { if (!hasUnsaved() || await askClose()) api.window_close(); });
     topbar.addEventListener("dblclick", (e) => { if (e.target.classList.contains("pywebview-drag-region")) toggleMax(); });
     setupDrag();
     let reported = "";

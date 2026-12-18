@@ -1,5 +1,6 @@
 import * as pdfjsLib from "./vendor/pdf.min.mjs";
 import { GEditor, normalize } from "./gedit.js";
+import { confirmBox, keyLabel, showMenu } from "./ui.js";
 pdfjsLib.GlobalWorkerOptions.workerSrc = "./vendor/pdf.worker.min.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -132,7 +133,14 @@ function showWait(text, { cancel = null } = {}) {
   el.innerHTML = '<div class="wait-card"><div class="wait-row"><div class="wait-spin"></div><div class="wait-text"></div></div>'
     + '<div class="wait-bar" hidden><i></i></div><div class="wait-actions" hidden><button type="button" class="wait-cancel"></button></div></div>';
   document.body.appendChild(el);
-  const done = () => el.remove();
+  // the card covers the window: C or Esc presses Cancel (not while a field behind it has the keys)
+  const onKey = (e) => {
+    const btn = el.querySelector(".wait-cancel");
+    if (e.isComposing || e.ctrlKey || e.altKey || e.metaKey || e.target.closest?.("input, textarea, [contenteditable]")) return;
+    if ((e.key === "Escape" || e.code === "KeyC") && !el.querySelector(".wait-actions").hidden && !btn.disabled) { e.preventDefault(); btn.click(); }
+  };
+  document.addEventListener("keydown", onKey);
+  const done = () => { el.remove(); document.removeEventListener("keydown", onKey); };
   /** Change the message while it is shown; `pct` (0..100) also fills the bar (without it the bar is hidden). */
   done.set = (s, pct = null) => {
     el.querySelector(".wait-text").textContent = s;
@@ -144,7 +152,7 @@ function showWait(text, { cancel = null } = {}) {
   done.cancelled = false; // true once the user pressed the cancel button
   if (cancel) {
     const btn = el.querySelector(".wait-cancel");
-    btn.textContent = t("cancel");
+    keyLabel(btn, t("cancel"), "C");
     el.querySelector(".wait-actions").hidden = false;
     btn.onclick = () => { done.cancelled = true; btn.disabled = true; cancel(); };
   }
@@ -213,7 +221,7 @@ async function importProject(f) {
     depth = 0; document.body.classList.remove("dropping");
     const f = [...e.dataTransfer.files].find((x) => /\.(pdf|zip)$/i.test(x.name));
     if (!f) return say(t("drop_unsupported"));
-    if (window.pdftranHasUnsaved && window.pdftranHasUnsaved() && !confirm(t("discard_edit"))) return;
+    if (window.pdftranHasUnsaved && window.pdftranHasUnsaved() && !(await askDiscard())) return;
     await (/\.zip$/i.test(f.name) ? importProject(f) : uploadPdf(f));
   });
 }
@@ -229,7 +237,7 @@ $("btn-proj-export").onclick = async () => {
 $("btn-proj-delete").onclick = async () => {
   if (!pid) return;
   const name = projTitle();
-  if (!confirm(t("confirm_remove", { name }))) return;
+  if (!(await confirmBox(t("confirm_remove", { name }), { ok: t("btn_delete"), okKey: "D", danger: true }))) return;
   try {
     await api(`/api/projects/${pid}`, { method: "DELETE" });
     closeProject();
@@ -374,9 +382,9 @@ async function buildRows() {
         <textarea class="editor" spellcheck="false"></textarea>
         <div class="editor-hint" data-i18n-html="editor_hint"></div></div></div>`;
     sec.querySelector(".tr-inner").insertAdjacentHTML("beforeend", busyHtml()); // translating-now overlay (shown by .row.translating)
-    sec.querySelector(".redo").onclick = () => {
+    sec.querySelector(".redo").onclick = async () => {
       const edited = info.pages[p.n - 1]?.edited;
-      if (edited && !confirm(t("confirm_redo_edited"))) return;
+      if (edited && !(await confirmBox(t("confirm_redo_edited"), { ok: t("btn_redo_ok"), okKey: "R", danger: true }))) return;
       startTranslate([p.n]);
     };
     sec.querySelector(".edit").onclick = () => startEdit(p.n);
@@ -517,7 +525,7 @@ async function submitFigure(n, rect) {
   } catch (err) { say(err.message); }
 }
 async function deleteFigure(n, name) {
-  if (!confirm(t("fig_confirm_delete"))) return;
+  if (!(await confirmBox(t("fig_confirm_delete"), { ok: t("btn_delete"), okKey: "D", danger: true }))) return;
   try {
     await api(`/api/projects/${pid}/pages/${n}/figures/${encodeURIComponent(name)}`, { method: "DELETE" });
     await refreshInfo();
@@ -730,13 +738,16 @@ async function saveEdit(n) {
     say(t("saved_page", { n }), "ok");
   } catch (err) { say(err.message); }
 }
-function cancelEdit(sec) {
-  if (isDirty(sec) && !confirm(t("discard_edit"))) return;
+async function cancelEdit(sec) {
+  if (isDirty(sec) && !(await askDiscard())) return;
   leaveEdit(sec);
   reloadAdoc();
 }
+/** "Discard the unsaved changes?" as a dialog with access keys (D discards, E goes on editing). */
+const askDiscard = () => confirmBox(t("discard_edit"), { ok: t("btn_discard"), okKey: "D", cancel: t("btn_keep"), cancelKey: "E", danger: true });
 // read by desktop.js (the frameless window asks before closing with unsaved edits)
 window.pdftranHasUnsaved = () => rightSections.some(isDirty);
+window.pdftranAskClose = () => confirmBox(t("unsaved_close"), { ok: t("btn_close_win"), okKey: "W", danger: true });
 window.addEventListener("beforeunload", (e) => {
   if (rightSections.some(isDirty)) { e.preventDefault(); e.returnValue = ""; }
 });
@@ -811,27 +822,62 @@ function addKeyHint(id) {
   const l = host.querySelector?.(".mi-lbl");
   if (l && host.dataset.tip) l.textContent = host.dataset.tip;
 }
-function addKeyHints() { Object.keys(KEY_HINTS).forEach(addKeyHint); addAccessKeys(); }
+/** The zoom window's keys, shown in its buttons' tooltips (Ctrl + / Ctrl − / Ctrl 0; ⌘ on a Mac). */
+const IMG_KEYS = { "img-in": "+", "img-out": "−", "img-pct": "0" };
+function addKeyHints() {
+  Object.keys(KEY_HINTS).forEach(addKeyHint);
+  for (const [id, k] of Object.entries(IMG_KEYS)) {
+    const b = $(id), hint = ` (${MAC ? "⌘" : "Ctrl+"}${k})`;
+    if (b && !b.title.endsWith(hint)) b.title += hint;
+  }
+  addAccessKeys();
+}
+window.addKeyHints = addKeyHints; // i18n.js calls it (typeof check) after it has written the static texts
 const press = (id) => { const b = $(id); if (b && !b.disabled && !b.hidden) b.click(); };
 
 // Access keys (Windows / Linux only, macOS has no such convention): Alt + the underlined letter of a dialog button.
 const ACCESS = { "gloss-add": "A", "gloss-cancel": "C", "gloss-save": "S", "set-clear": "R", "set-cancel": "C", "set-save": "S",
-  "export-pdf": "P", "export-epub": "E", "export-docx": "W", "export-adoc": "A", "export-images": "I", "export-math": "M", "export-cancel": "C" };
+  "export-pdf": "P", "export-epub": "E", "export-docx": "W", "export-adoc": "A", "export-images": "I", "export-math": "M", "export-cancel": "C",
+  "export-font-default": "D", "export-tpl-pick": "T", "export-tpl-clear": "R" };
+// Fields: Alt + the letter jumps into the field; the letter is marked in the label text (id of the field -> [letter, the label's text element]).
+const ACCESS_FIELDS = { // [letter, the label's text element, always write "(F)" after the text]
+  "export-font": ["F", () => document.querySelector('label[for="export-font"]'), true], // ("PDF 文字大小": the F of PDF would be misleading)
+  "set-key": ["K", () => $("set-key").closest("label")?.querySelector("span")],
+  "model-select": ["M", () => $("model-select").closest(".field")?.querySelector(".lbl")],
+};
 function addAccessKeys() {
   if (MAC) return;
   for (const [id, key] of Object.entries(ACCESS)) {
     const b = $(id);
     if (!b) continue;
-    b.accessKey = key.toLowerCase();
     const label = b.querySelector("strong") || b; // the export choices keep their description in a second element
-    const text = label.textContent;
-    const i = text.indexOf(key) >= 0 ? text.indexOf(key) : text.toLowerCase().indexOf(key.toLowerCase());
-    const esc = (x) => x.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-    const latin = /^[\x00-\x7f]*$/.test(text) || (i >= 0 && /[A-Za-z]/.test(text[i]));
-    if (latin && i >= 0) label.innerHTML = esc(text.slice(0, i)) + "<u>" + esc(text[i]) + "</u>" + esc(text.slice(i + 1));
-    else label.innerHTML = esc(text) + "(<u>" + key + "</u>)"; // Chinese labels: the letter in brackets, like (S)
+    keyLabel(label, label.textContent, key);
+  }
+  for (const [id, [key, label, suffix]] of Object.entries(ACCESS_FIELDS)) {
+    const el = label();
+    if (el) keyLabel(el, el.textContent, key, suffix);
   }
 }
+// The keys themselves are handled here, in the dialog that is open. (The `accesskey` attribute is not used: the glossary, the settings
+// and the export dialog share letters, and the browser takes the first element in the page, which is in a dialog that is closed.)
+document.addEventListener("keydown", (e) => {
+  if (MAC || e.isComposing || e.repeat || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const open = [...document.querySelectorAll("dialog[open]")].pop();
+  if (!open) return;
+  for (const [id, key] of Object.entries(ACCESS)) {
+    const b = $(id);
+    if (b && open.contains(b) && e.code === "Key" + key && !b.disabled && !b.hidden) { e.preventDefault(); b.click(); return; }
+  }
+  for (const [id, [key]] of Object.entries(ACCESS_FIELDS)) {
+    const f = $(id);
+    if (f && open.contains(f) && e.code === "Key" + key && !f.disabled) {
+      e.preventDefault();
+      f.focus();
+      if (f.tagName === "SELECT") { try { f.showPicker(); } catch {} } // a list opens its choices
+      return;
+    }
+  }
+});
 document.addEventListener("keydown", (e) => {
   if (e.isComposing || (e.repeat && !e.ctrlKey && !e.metaKey)) return;
   if (document.querySelector("dialog[open]")) return; // a dialog has its own keys (Esc closes it, access keys work)
@@ -1256,12 +1302,13 @@ function decorateFigures(root) {
     }
   });
 }
-async function moveFigure(btn) {
-  const block = btn.parentElement, sec = block.closest(".tr-page");
-  const name = decodeURIComponent(new URL(block.querySelector("img").getAttribute("src"), location.href).pathname.split("/").pop());
+const figureName = (img) => decodeURIComponent(new URL(img.getAttribute("src"), location.href).pathname.split("/").pop());
+const moveFigure = (btn) => moveFigureBy(btn.parentElement, btn.classList.contains("fig-up") ? -1 : 1);
+async function moveFigureBy(block, delta) {
+  const sec = block.closest(".tr-page");
   try {
-    await api(`/api/projects/${pid}/pages/${sec.dataset.page}/figures/${encodeURIComponent(name)}/move`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ delta: btn.classList.contains("fig-up") ? -1 : 1 }) });
+    await api(`/api/projects/${pid}/pages/${sec.dataset.page}/figures/${encodeURIComponent(figureName(block.querySelector("img")))}/move`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ delta }) });
     await refreshInfo(); // the page list and, through the version, the translation
   } catch (err) { say(err.message); }
 }
@@ -1364,16 +1411,19 @@ function formulasOf(html) {
   });
   return out;
 }
-document.addEventListener("click", async (e) => {
-  const b = e.target.closest && e.target.closest(".math-save");
-  if (!b) return;
-  e.stopPropagation();
-  const w = b.closest(".mathwrap"), sec = w.closest("[data-page]");
+async function saveFormula(w) {
+  const sec = w.closest("[data-page]");
   const name = sec ? formulaName(sec.dataset.page, [...sec.querySelectorAll(".view .mathwrap")].indexOf(w) + 1) : "equation.svg";
   try {
     const saved = await saveBlob(new Blob([await texToSvg(w.dataset.tex, w.classList.contains("display"))], { type: "image/svg+xml" }), name);
     if (saved) say(t("exported", { label: t("math_label"), path: saved }), "ok");
   } catch (err) { say(t("export_fail", { err: err.message })); }
+}
+document.addEventListener("click", (e) => {
+  const b = e.target.closest && e.target.closest(".math-save");
+  if (!b) return;
+  e.stopPropagation();
+  saveFormula(b.closest(".mathwrap"));
 });
 async function pageFormulas() { // every formula of the saved translation, named by page and order
   const text = await (await api(`/api/projects/${pid}/adoc`)).text();
@@ -1699,13 +1749,25 @@ function fitZoom() {
   ifit = Math.min(w / ibig.naturalWidth, h / ibig.naturalHeight) || 1;
   showZoom(ifit);
 }
-document.addEventListener("click", (e) => {
-  const im = e.target;
-  if (im.tagName !== "IMG" || !im.closest(".tr-body .imageblock")) return;
+function openBig(im) {
   ibig.onload = () => { idlg.showModal(); fitZoom(); };
   ibig.removeAttribute("style");
   ibig.src = im.src;
   if (ibig.complete && ibig.naturalWidth) ibig.onload();
+}
+document.addEventListener("click", (e) => {
+  const im = e.target;
+  if (im.tagName !== "IMG" || !im.closest(".tr-body .imageblock")) return;
+  openBig(im);
+});
+// the usual zoom keys work in the window (the page behind does not zoom): Ctrl + / Ctrl − / Ctrl 0 (⌘ on a Mac); 0 = fit the window
+idlg.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  if (e.key === "+" || e.key === "=") showZoom(izoom * 1.25);
+  else if (e.key === "-" || e.key === "_") showZoom(izoom / 1.25);
+  else if (e.key === "0") fitZoom();
+  else return;
+  e.preventDefault();
 });
 $("img-in").onclick = () => showZoom(izoom * 1.25);
 $("img-out").onclick = () => showZoom(izoom / 1.25);
@@ -1717,6 +1779,116 @@ let drag = null;
 istage.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, y: e.clientY, l: istage.scrollLeft, t: istage.scrollTop }; istage.setPointerCapture(e.pointerId); });
 istage.addEventListener("pointermove", (e) => { if (drag) { istage.scrollLeft = drag.l - (e.clientX - drag.x); istage.scrollTop = drag.t - (e.clientY - drag.y); } });
 istage.addEventListener("pointerup", () => { drag = null; });
+
+// ---------------------------------------------------------------- context menu (right click)
+// Where text is edited (fields, the editor) and in dialogs the system menu stays. Elsewhere: the thing under the pointer first
+// (selected text, a picture, a formula, a code block), then what can be done with the page. Every action is also on a button or a
+// key; the menu is the short way.
+const MOD = MAC ? "⌘" : "Alt+";
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.cssText = "position:fixed;opacity:0";
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand("copy"); } catch {}
+    ta.remove();
+    if (!ok) return say(t("copy_fail", { err: "clipboard" }));
+  }
+  say(t("copied"), "ok");
+}
+async function copyImage(img) {
+  try {
+    const k = /\.svg(\?|$)/i.test(img.currentSrc || img.src) ? 3 : 1; // a vector picture is drawn larger
+    const c = document.createElement("canvas");
+    c.width = (img.naturalWidth || 600) * k;
+    c.height = (img.naturalHeight || 400) * k;
+    const g = c.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, c.width, c.height);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    const blob = await new Promise((r) => c.toBlob(r, "image/png"));
+    await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+    say(t("copied"), "ok");
+  } catch (err) { say(t("copy_fail", { err: err.message })); }
+}
+/** The words of a PDF page (pdf.js), lines kept. */
+async function sourceText(n) {
+  const c = await (await pdf.getPage(n)).getTextContent();
+  return c.items.map((i) => i.str + (i.hasEOL ? "\n" : "")).join("").trim();
+}
+/** Add a term to the glossary: the glossary opens with a new line holding the text (Chinese = the translation, otherwise the original). */
+async function addToGlossary(text) {
+  await $("btn-gloss").onclick();
+  const cjk = /[\u3400-\u9fff]/.test(text);
+  const tr = glossRow(cjk ? { target: text } : { source: text });
+  dlg.querySelector("tbody").appendChild(tr);
+  tr.scrollIntoView({ block: "nearest" });
+  tr.querySelector(cjk ? ".s" : ".t").focus();
+}
+const pageHint = { edit: MOD + "D", redo: MAC ? "⌘⇧R" : "Alt+Shift+R" };
+function pageItems(n) {
+  const sec = rightSections[n - 1], edit = sec.querySelector(".edit"), redo = sec.querySelector(".redo");
+  return [
+    { label: t("ctx_edit"), hint: pageHint.edit, disabled: edit.disabled || isEditing(sec), run: () => edit.click() },
+    { label: t("ctx_redo"), hint: pageHint.redo, disabled: redo.disabled, run: () => redo.click() },
+    { sep: true },
+    { label: t("ctx_page_adoc"), disabled: !sec._src, run: () => copyText(sec._src) },
+    { label: t("ctx_page_text"), disabled: !sec._src, run: () => copyText(sec.querySelector(".view").innerText.trim()) },
+  ];
+}
+function menuItemsAt(e) {
+  const tgt = e.target, sec = tgt.closest(".tr-page"), pdfDiv = tgt.closest(".pdf-page");
+  const items = [], group = (...x) => { if (items.length && x.length) items.push({ sep: true }); items.push(...x); };
+  if (sec) {
+    if (isEditing(sec)) return [];
+    const n = +sec.dataset.page, view = sec.querySelector(".view"), inView = view.contains(tgt);
+    const sel = getSelection(), text = inView && !sel.isCollapsed && view.contains(sel.anchorNode) ? sel.toString().trim() : "";
+    if (text) group({ label: t("ctx_copy"), hint: "Ctrl+C", run: () => copyText(text) },
+      { label: t("ctx_gloss"), disabled: $("btn-gloss").disabled, run: () => addToGlossary(text) });
+    const block = inView && tgt.closest(".imageblock"), img = block?.querySelector("img");
+    if (img) {
+      const busy = $("btn-figure").disabled, manual = info.pages[n - 1]?.manual?.some((f) => f.name === figureName(img));
+      group({ label: t("ctx_img_save"), run: () => saveFigure(img.getAttribute("src")) },
+        { label: t("ctx_img_zoom"), run: () => openBig(img) },
+        { label: t("ctx_img_copy"), run: () => copyImage(img) },
+        { sep: true },
+        { label: t("ctx_fig_up"), disabled: busy, run: () => moveFigureBy(block, -1) },
+        { label: t("ctx_fig_down"), disabled: busy, run: () => moveFigureBy(block, 1) },
+        ...(manual ? [{ label: t("ctx_fig_del"), danger: true, disabled: busy, run: () => deleteFigure(n, figureName(img)) }] : []));
+    }
+    const w = inView && tgt.closest(".mathwrap");
+    if (w) {
+      const tex = w.dataset.tex, display = w.classList.contains("display");
+      group({ label: t("ctx_math_tex"), run: () => copyText(tex) },
+        { label: t("ctx_math_adoc"), run: () => copyText(display ? `[latexmath]\n++++\n${tex}\n++++` : `latexmath:[${tex}]`) },
+        { label: t("ctx_math_svg"), run: () => saveFormula(w) });
+    }
+    const pre = inView && tgt.closest("pre");
+    if (pre) {
+      const code = pre.innerText.replace(/\n$/, ""), lang = pre.querySelector("code")?.dataset.lang;
+      group({ label: t("ctx_code_copy"), run: () => copyText(code) },
+        { label: t("ctx_code_adoc"), run: () => copyText(`${lang ? `[source,${lang}]\n` : ""}----\n${code}\n----`) });
+    }
+    group(...pageItems(n));
+  } else if (pdfDiv) {
+    const n = pdfDiv._n, redo = rightSections[n - 1]?.querySelector(".redo");
+    if (!redo) return [];
+    group({ label: t("ctx_redo"), hint: pageHint.redo, disabled: redo.disabled, run: () => redo.click() },
+      { label: t("ctx_src_text"), run: async () => { try { copyText(await sourceText(n)); } catch (err) { say(t("copy_fail", { err: err.message })); } } },
+      { sep: true },
+      { label: t(figureMode ? "ctx_fig_mode_off" : "ctx_fig_mode"), disabled: $("btn-figure").disabled, run: () => $("btn-figure").click() });
+  }
+  return items;
+}
+document.addEventListener("contextmenu", (e) => {
+  if (!pid || !info || e.target.closest("input, textarea, select, [contenteditable], .gedit, .editor, dialog, .ctx")) return;
+  const items = menuItemsAt(e);
+  if (items.length && showMenu(items, e.clientX, e.clientY, { keyboard: e.button !== 2 })) e.preventDefault(); // (the menu key / Shift+F10 give button 0)
+});
 
 
 

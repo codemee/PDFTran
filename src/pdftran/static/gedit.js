@@ -5,6 +5,8 @@
 // verbatim: rendered, and edited as source on demand. Blocks that were not touched are written back
 // exactly as they were, so nothing is silently lost.
 
+import { promptBox } from "./ui.js";
+
 const WORD = /[\p{L}\p{N}_]/u;
 
 export const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -430,10 +432,22 @@ export class GEditor {
         sel.getRangeAt(0).insertNode(code);
       }
     } else if (cmd === "link") {
-      const url = prompt(t("ge_link"), "https://");
-      if (url && url !== "https://") document.execCommand("createLink", false, url);
+      this.askLink(ce);
+      return true; // (the answer comes later; askLink reports the change itself)
     }
     ce.dispatchEvent(new Event("input"));
     return true;
+  }
+
+  /** Ask for the address in a dialog (Alt+O / Alt+C), then link the text that was selected before it opened. */
+  async askLink(ce) {
+    const sel = getSelection();
+    const range = sel.rangeCount ? sel.getRangeAt(0).cloneRange() : null; // the dialog takes the focus and the selection with it
+    const url = await promptBox(t("ge_link"), "https://");
+    if (!url || url === "https://" || !ce.isConnected) return;
+    ce.focus();
+    if (range) { sel.removeAllRanges(); sel.addRange(range); }
+    document.execCommand("createLink", false, url);
+    ce.dispatchEvent(new Event("input"));
   }
 }

@@ -248,6 +248,24 @@ dialog h2 small { font-size: 12px; color: var(--mute); font-weight: normal; marg
 #key-state.ok { color: var(--ok); }
 #key-state.missing { color: var(--err); }
 .dlg-actions { display: flex; gap: 8px; margin-top: 12px; }
+.dlg-actions .sep { flex: 1; }
+/* question dialogs made by ui.js (confirmBox / promptBox) */
+dialog.popdlg { width: min(460px, 92vw); }
+.pd-msg { margin: 0; white-space: pre-line; line-height: 1.6; }
+dialog.prompt .pd-msg { display: flex; flex-direction: column; gap: 6px; }
+dialog.prompt input { padding: 8px 12px; border: 1px solid transparent; border-radius: 8px; background: var(--soft); font: inherit; color: inherit; }
+dialog.prompt input:focus { outline: 2px solid var(--ring); outline-offset: 1px; border-color: var(--accent); background: var(--panel); }
+dialog.popdlg button.danger { background: var(--err); color: #fff; font-weight: 700; }
+dialog.popdlg button.danger:hover:not(:disabled) { background: var(--err); filter: brightness(.92); }
+/* context menu (ui.js showMenu) */
+.ctx { position: fixed; z-index: 10000; min-width: 190px; max-width: 340px; padding: 5px; border-radius: 10px; background: var(--panel); border: 1px solid var(--line);
+  box-shadow: 0 10px 32px var(--shadow); font-size: 13px; }
+.ctx-item { display: flex; align-items: center; gap: 24px; width: 100%; padding: 6px 12px; border-radius: 6px; background: transparent; text-align: left; white-space: nowrap; }
+.ctx:focus { outline: none; }
+.ctx-item:hover:not(:disabled), .ctx-item:focus:not(:disabled) { background: var(--soft-hover); outline: none; }
+.ctx-item.danger { color: var(--err); }
+.ctx-hint { margin-left: auto; color: var(--mute); font-size: 12px; }
+.ctx-sep { height: 1px; margin: 4px 6px; background: var(--line); }
 #export-dialog { width: min(600px, 92vw); }
 #export-dialog .dlg-actions { margin-top: 6px; }
 .export-choices { display: flex; flex-wrap: wrap; gap: 10px; margin: 4px 0 8px; }
