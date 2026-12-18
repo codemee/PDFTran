@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import re
 import statistics
 import unicodedata
@@ -336,6 +337,29 @@ def figure_labels(blocks: list[dict], r: pymupdf.Rect, skip: dict | None = None)
 
 
 MAX_SVG_BYTES = 3_000_000  # a figure whose vector drawing is bigger than this is saved as a PNG instead
+_INVERT = bytes(255 - i for i in range(256))
+_JPEG_URI = re.compile(r'data:image/jpeg;base64,([A-Za-z0-9+/=\s]+)"')
+
+
+def rgb_jpegs(svg: str) -> str:
+    """Turn the CMYK JPEG pictures inside an SVG into RGB ones.
+
+    Browsers show an Adobe CMYK JPEG (its values are stored inverted; a PDF corrects that with /Decode, the SVG
+    loses it) as a black rectangle, or not at all."""
+    def fix(m: re.Match) -> str:
+        try:
+            raw = base64.b64decode(m.group(1))
+            pix = pymupdf.Pixmap(raw)
+            if pix.colorspace is None or pix.colorspace.n != 4:
+                return m.group(0)
+            if b"Adobe" in raw[:40]:  # the APP14 marker, right after the start of the file
+                # invert_irect() leaves the K channel alone, so invert every byte
+                pix = pymupdf.Pixmap(pix.colorspace, pix.width, pix.height, bytes(pix.samples).translate(_INVERT), False)
+            rgb = pymupdf.Pixmap(pymupdf.csRGB, pix)
+            return "data:image/jpeg;base64," + base64.b64encode(rgb.tobytes("jpeg", jpg_quality=90)).decode() + '"'
+        except Exception:  # noqa: BLE001 - leave the picture as it was
+            return m.group(0)
+    return _JPEG_URI.sub(fix, svg) if "image/jpeg" in svg else svg
 
 
 def _save_svg(doc: pymupdf.Document, page: pymupdf.Page, clip: pymupdf.Rect, images_dir: Path, stem: str) -> str | None:
@@ -346,7 +370,7 @@ def _save_svg(doc: pymupdf.Document, page: pymupdf.Page, clip: pymupdf.Rect, ima
         part = pymupdf.open()
         sheet = part.new_page(width=clip.width, height=clip.height)
         sheet.show_pdf_page(sheet.rect, doc, page.number, clip=clip)
-        svg = sheet.get_svg_image(text_as_path=True)
+        svg = rgb_jpegs(sheet.get_svg_image(text_as_path=True))
         part.close()
     except Exception:  # noqa: BLE001 - the caller falls back to a PNG
         return None
