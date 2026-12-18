@@ -493,12 +493,14 @@ def run_desktop(data: Path | None = None, native_titlebar: bool = False) -> int:
         # (frameless is untested), and so does --native-titlebar.
         custom = sys.platform == "win32" and not native_titlebar
         api = _DesktopApi(custom_chrome=custom, mac_unified=sys.platform == "darwin" and not native_titlebar)
+        # text_select=True: by default pywebview makes the whole page unselectable (only fields stay selectable), which
+        # would leave the translation unselectable outside the editor (copy, "add to glossary", the context menu).
         # easy_drag=False: the default "drag from anywhere" would swallow text selection and sliders; only
         # .pywebview-drag-region (empty toolbar space) drags, and DIRECT_TARGET_ONLY keeps buttons inside it clickable.
         webview.settings["DRAG_REGION_DIRECT_TARGET_ONLY"] = True
         api._window = webview.create_window(
             TITLE, f"http://127.0.0.1:{port}/?token={token}", width=1360, height=860, min_size=MIN_WINDOW_SIZE,
-            js_api=api, frameless=custom, easy_drag=False, localization=_menu_localization(data),
+            js_api=api, frameless=custom, easy_drag=False, text_select=True, localization=_menu_localization(data),
         )
         api._window.events.shown += api._on_shown
         api._window.events.closing += api._on_closing
