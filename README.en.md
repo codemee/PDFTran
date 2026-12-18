@@ -97,7 +97,14 @@ The font size applies to both the viewer and the graphical editor; headings scal
 
 Tooltips show the shortcut. Windows / Linux use **Alt**; on macOS **Alt** becomes **⌘** (**⌘,** opens settings; text size is **⌘+** / **⌘−**). While a dialog is open the shortcuts pause, and **Esc** closes it. The macOS shortcuts are not verified on a real Mac.
 
-**Access keys** (Windows / Linux only; macOS has no such convention, so none are added): the buttons of dialogs have an underlined letter (in the Chinese UI the letter in brackets, like 儲存(S)); press **Alt+letter** to run one, for example Save / Cancel / the export formats in the glossary, settings and export dialogs.
+**Access keys** (Windows / Linux only; macOS has no such convention, so none are added): the buttons of dialogs have an underlined letter (in the Chinese UI the letter in brackets, like 儲存(S)); press **Alt+letter** to run one, for example Save / Cancel / the export formats in the glossary, settings and export dialogs. Field labels have one too: **Alt+letter** jumps into the field (in Settings, **Alt+M** opens the model list).
+
+**Confirmation boxes** (discard an edit, delete a project, retranslate a page you edited by hand, delete a figure, close the window) are dialogs of the app, not of the system:
+
+| Case | Keys |
+|---|---|
+| Nothing to type (confirmations) | Just press the letter shown on the button, e.g. **D** for "Delete(D)", **C** for "Cancel(C)". In destructive confirmations the focus starts on Cancel, so Enter never deletes by accident |
+| Something to type (e.g. inserting a link) | **Alt+letter**, e.g. **Alt+O** for OK, **Alt+C** for Cancel |
 
 | Shortcut | Action |
 |---|---|
@@ -116,8 +123,26 @@ Tooltips show the shortcut. Windows / Linux use **Alt**; on macOS **Alt** become
 | **PageUp / PageDown / Home / End** | Page through the book |
 | **Ctrl+S** | Save the page being edited |
 | **Ctrl+Enter** | Save, in the glossary dialog |
+| **Ctrl++** / **Ctrl+−** / **Ctrl+0** | In the picture viewer: zoom in / out / fit the window |
+| **Shift+F10** (or the menu key) | Open the context menu at the current position |
 
 "The current page" is the one shown in the page box.
+
+### Context menus
+
+Right-click in the places below (pages being edited and input fields keep the system menu). While a menu is open use **↑ ↓ Home End** to move, **Enter** to run, **Esc** to close.
+
+| Right-click on | Items |
+|---|---|
+| Selected text | Copy; **Add to glossary…** (Chinese goes into the "Translation" field, English into "Source", the cursor lands in the other one) |
+| A figure in the translation | Save as file, view larger, copy picture, move up / down one block; "Delete this figure" only for figures marked by hand |
+| A formula in the translation | Copy TeX, copy as latexmath, save as SVG |
+| A code block in the translation | Copy code, copy as an AsciiDoc block (`[source,lang]` when it has a language) |
+| A translation page | Edit this page, retranslate this page, copy this page (AsciiDoc / plain text) |
+| A page of the original PDF | Retranslate this page, copy the page's source text (empty for scans, which have no text layer), mark figures on this page |
+
+The shortcut of an item is shown at its right.
+
 ### UI language and colour theme
 
 Same mechanism, icons and palette as the sibling project [TubeTran](https://github.com/codemee/tubetran): two **three-state buttons** in the "…" panel at the top right; each click goes to the next state and the icon shows the current one.
