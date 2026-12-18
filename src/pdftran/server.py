@@ -22,14 +22,16 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import __version__, adoc, archive, credentials, export
+from . import __version__, adoc, archive, credentials, docx_export, export
 from .extract import Cancelled
 from .pipeline import Project, list_projects, slugify
 from .translate import DEFAULT_MODEL, ClaudeTranslator, DemoTranslator, Translator
 
 mimetypes.add_type("text/javascript", ".mjs")  # Windows registry may map it to text/plain
 STATIC = Path(__file__).parent / "static"
-EXPORT_MEDIA = {"pdf": "application/pdf", "epub": "application/epub+zip"}
+EXPORT_MEDIA = {"pdf": "application/pdf", "epub": "application/epub+zip",
+                "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+MAX_TEMPLATE_BYTES = 30 * 1024 * 1024  # a Word template uploaded in the export window
 DEFAULT_FONT_SIZE, MIN_FONT_SIZE, MAX_FONT_SIZE = 14, 11, 28
 
 
@@ -79,7 +81,8 @@ def create_app(
     demo = bool(os.environ.get("PDFTRAN_FAKE"))
     # settings.json holds preferences only (model name, translation font size). The API key lives in the OS
     # credential store (never in a plain file); if none is available it stays in memory for this session.
-    settings: dict = {"api_key": None if demo else credentials.load_key(), "model": None, "font_size": None, "page_images": False, "image_zoom": None, "table_zoom": None, "pdf_font_pt": None, "lang": "auto", "theme": "auto", "last_project": None}
+    settings: dict = {"api_key": None if demo else credentials.load_key(), "model": None, "font_size": None, "page_images": False, "image_zoom": None, "table_zoom": None, "pdf_font_pt": None, "docx_template": None, "lang": "auto", "theme": "auto", "last_project": None}
+    docx_template_file = data_dir / "docx-template.docx"  # the Word template of the export (its name is in settings["docx_template"])
     key_persisted = bool(settings["api_key"])
     try:
         saved = json.loads(settings_file.read_text(encoding="utf-8"))
@@ -93,13 +96,15 @@ def create_app(
         settings["last_project"] = saved.get("last_project") if isinstance(saved.get("last_project"), str) else None
         if saved.get("pdf_font_pt") is not None:
             settings["pdf_font_pt"] = export.clamp_font_pt(saved["pdf_font_pt"])
+        if isinstance(saved.get("docx_template"), str) and docx_template_file.is_file():
+            settings["docx_template"] = saved["docx_template"]
     except (OSError, ValueError, AttributeError):
         pass
 
     def save_prefs() -> None:
         settings_file.write_text(
             json.dumps(
-                {k: settings[k] for k in ("model", "font_size", "page_images", "image_zoom", "table_zoom", "pdf_font_pt", "lang", "theme", "last_project")},
+                {k: settings[k] for k in ("model", "font_size", "page_images", "image_zoom", "table_zoom", "pdf_font_pt", "docx_template", "lang", "theme", "last_project")},
                 ensure_ascii=False,
             ),
             encoding="utf-8",
@@ -157,6 +162,7 @@ def create_app(
             "pdf_font_pt": settings["pdf_font_pt"] or export.PDF_FONT_PT,  # text size of exported PDFs
             "pdf_font_default": export.PDF_FONT_PT,
             "pdf_font_range": list(export.PDF_FONT_RANGE),
+            "docx_template": settings["docx_template"],  # file name of the Word template of the export (None = plain styles)
             "page_images": settings["page_images"],  # also send each page's picture to the model (off by default)
             "lang": settings["lang"],  # UI language: auto / zh-TW / en
             "theme": settings["theme"],  # colour theme: auto / light / dark
@@ -199,6 +205,29 @@ def create_app(
                 settings[key] = body[key] if body[key] in allowed else "auto"
                 save_prefs()
         return settings_get()
+
+    @app.put("/api/docx-template")
+    async def docx_template_put(request: Request, name: str = "template.docx"):
+        """Body: a Word template (.docx / .dotx). It is kept in the data folder and used by the Word export; the reply lists the
+        styles of the manuscript template it lacks (those are made plainly)."""
+        data = await request.body()
+        if len(data) > MAX_TEMPLATE_BYTES:
+            raise HTTPException(413, "範本檔太大")
+        try:
+            docx, missing = await asyncio.to_thread(docx_export.check_template, data)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        docx_template_file.write_bytes(docx)
+        settings["docx_template"] = Path(name).name[:120] or "template.docx"
+        save_prefs()
+        return {"name": settings["docx_template"], "missing": missing}
+
+    @app.delete("/api/docx-template")
+    def docx_template_delete():
+        docx_template_file.unlink(missing_ok=True)
+        settings["docx_template"] = None
+        save_prefs()
+        return {"name": None}
 
     @app.post("/api/models")
     def models_get(body: dict | None = None):
@@ -449,10 +478,13 @@ def create_app(
             chapters = export.parse_chapters(body.get("chapters"))
         except ValueError as e:
             raise HTTPException(400, str(e)) from e
-        extra = {"math": body["math"]} if fmt == "pdf" and isinstance(body.get("math"), dict) else {}  # pictures of the formulas
+        extra = {"math": body["math"]} if fmt in ("pdf", "docx") and isinstance(body.get("math"), dict) else {}  # pictures of the formulas
         font_pt = export.clamp_font_pt(body.get("font_pt", export.PDF_FONT_PT))  # the text size of the PDF
 
         def build(progress, cancel=None):
+            if fmt == "docx":
+                template = docx_template_file.read_bytes() if settings["docx_template"] and docx_template_file.is_file() else None
+                return docx_export.build_docx(title, chapters, p.dir / "images", extra.get("math"), template, progress)
             if fmt == "pdf" and cancel is not None:  # in the background: in a child process, see build_pdf_isolated
                 return export.build_pdf_isolated(title, chapters, p.dir / "images", extra.get("math"), progress, cancel, font_pt)
             if fmt == "pdf":

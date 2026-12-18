@@ -49,6 +49,14 @@ const adocToHtml = (src, mode = "html", imagesdir = pid ? `/api/projects/${pid}`
   return renderMath(highlightCode(html), mode, mathImg); // exports are coloured too (the classes are styled by export.py)
 };
 
+// Footnotes: a page is converted on its own, so Asciidoctor numbers its footnotes from 1. The whole document numbers them
+// in one run (as the exports do), so the preview adds the number of footnotes on the pages before.
+const countFootnotes = (src) => (src.replace(/^(-{4,}|\.{4,})\n[\s\S]*?\n\1$/gm, "").match(/footnote:\[/g) || []).length; // not those in code blocks
+const shiftFootnotes = (html, by) => (!by || !html.includes("footnote") ? html : html
+  .replace(/(_footnote(?:ref|def)_)(\d+)/g, (m, a, n) => a + (+n + by))
+  .replace(/(<a [^>]*class="footnote"[^>]*>)(\d+)(<\/a>)/g, (m, a, n, c) => a + (+n + by) + c)
+  .replace(/(<div class="footnote"[^>]*>\s*<a [^>]*>)(\d+)(<\/a>)/g, (m, a, n, c) => a + (+n + by) + c));
+
 const statusLabel = (s) => (["pending", "running", "done", "stale", "error"].includes(s) ? t("st_" + s) : s);
 
 let pid = null, info = null, pdf = null, es = null;
@@ -588,10 +596,11 @@ window.addEventListener("resize", () => {
 /** Show a page's translation, if it is near the window and its text changed since it was last shown. Converting all
  * 372 pages of a book to HTML (formulas, code colouring) takes seconds, so a page is converted when it comes near. */
 function renderView(sec) {
-  if (isEditing(sec) || !sec._near || sec._src === undefined || sec._shown === sec._src) return; // never overwrite what the user is typing
-  sec._shown = sec._src;
+  const key = sec._src + "\u0000" + (sec._fn || 0); // the footnote numbers depend on the pages before this one
+  if (isEditing(sec) || !sec._near || sec._src === undefined || sec._shown === key) return; // never overwrite what the user is typing
+  sec._shown = key;
   const view = sec.querySelector(".view");
-  if (sec._src) view.innerHTML = adocToHtml(sec._src);
+  if (sec._src) view.innerHTML = shiftFootnotes(adocToHtml(sec._src), sec._fn || 0);
   else view.innerHTML = `<div class="placeholder" data-i18n="placeholder">${t("placeholder")}</div>`;
   markView(sec);
 }
@@ -659,8 +668,11 @@ async function reloadAdoc(fetched) {
   const parts = text.split(/^\/\/ @page (\d+)\s*$/m); // [header, n, body, n, body ...]
   const byPage = {};
   for (let i = 1; i < parts.length; i += 2) byPage[+parts[i]] = parts[i + 1].trim();
+  let notes = 0; // footnotes on the pages before: a page's own footnotes go on from there, as in the whole document
   for (const sec of rightSections) {
     sec._src = byPage[+sec.dataset.page] ?? "";
+    sec._fn = notes;
+    notes += countFootnotes(sec._src);
     renderView(sec);
   }
 
@@ -804,7 +816,7 @@ const press = (id) => { const b = $(id); if (b && !b.disabled && !b.hidden) b.cl
 
 // Access keys (Windows / Linux only, macOS has no such convention): Alt + the underlined letter of a dialog button.
 const ACCESS = { "gloss-add": "A", "gloss-cancel": "C", "gloss-save": "S", "set-clear": "R", "set-cancel": "C", "set-save": "S",
-  "export-pdf": "P", "export-epub": "E", "export-adoc": "A", "export-images": "I", "export-math": "M", "export-cancel": "C" };
+  "export-pdf": "P", "export-epub": "E", "export-docx": "W", "export-adoc": "A", "export-images": "I", "export-math": "M", "export-cancel": "C" };
 function addAccessKeys() {
   if (MAC) return;
   for (const [id, key] of Object.entries(ACCESS)) {
@@ -1018,7 +1030,10 @@ $("btn-stop").onclick = () => api(`/api/projects/${pid}/stop`, { method: "POST" 
 // The page renders the whole AsciiDoc with Asciidoctor.js (as the viewer does) and splits the HTML into chapters
 // (one per top-level section) of well-formed XHTML; the server lays them out (export.py). A desktop window then asks
 // where to save (pywebview dialog); a browser just downloads.
-function exportChapters(adoc, title, mathMode, mathImg = null) {
+function exportChapters(adoc, title, mathMode, mathImg = null, pageMarks = false) {
+  // pageMarks (Word): the `// @page N` comments vanish in the HTML, so each becomes an anchor `pdftran-pN` on the block that follows
+  // it; the Word export reads the source page of a figure or of program code from it
+  if (pageMarks) adoc = adoc.replace(/^\/\/ @page (\d+)[ \t]*$/gm, "[[pdftran-p$1]]");
   const html = adocToHtml(adoc, mathMode, "", mathImg);
   const doc = new DOMParser().parseFromString(`<div id="x">${html}</div>`, "text/html");
   const ser = new XMLSerializer();
@@ -1070,8 +1085,9 @@ $("btn-export").onclick = () => {
   if (n < total) notes.push(t("export_untranslated", { n: total - n })); // e.g. a stale reply from another window
   if (window.pdftranHasUnsaved && window.pdftranHasUnsaved()) notes.push(t("export_unsaved"));
   $("export-note").textContent = notes.join(" ");
-  $("export-pdf").disabled = $("export-epub").disabled = $("export-adoc").disabled = false;
+  $("export-pdf").disabled = $("export-epub").disabled = $("export-docx").disabled = $("export-adoc").disabled = false;
   $("export-images").disabled = !(info.images > 0);
+  showDocxTemplate();
   mathAvailable = false;
   $("export-math").disabled = true; // enabled once the translation is known to have formulas
   api(`/api/projects/${pid}/adoc`).then((r) => r.text()).then((x) => {
@@ -1108,8 +1124,34 @@ function savePdfFont(pt) { // pt = null: back to the default
 $("export-font").onchange = () => { const pt = pdfFontPt(); showPdfFont(pt); savePdfFont(pt === pdfFontDefault() ? null : pt); };
 $("export-font").oninput = () => { $("export-font-default").disabled = pdfFontPt() === pdfFontDefault(); };
 $("export-font-default").onclick = () => { showPdfFont(pdfFontDefault()); savePdfFont(null); };
+// ---- the Word template of the Word export (a .docx / .dotx; the server keeps it in the data folder)
+const DOCX_FONT_PT = 12; // the text size of 內文 in the template: formulas are drawn to fit it
+function showDocxTemplate() {
+  $("export-tpl-name").textContent = settings.docx_template || t("export_tpl_none");
+  $("export-tpl-clear").disabled = !settings.docx_template;
+}
+$("export-tpl-pick").onclick = () => $("export-tpl-file").click();
+$("export-tpl-file").onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = ""; // the same file can be chosen again
+  if (!file) return;
+  try {
+    const r = await (await api(`/api/docx-template?name=${encodeURIComponent(file.name)}`, { method: "PUT", body: await file.arrayBuffer() })).json();
+    settings.docx_template = r.name;
+    showDocxTemplate();
+    $("export-note").textContent = r.missing.length ? t("export_tpl_missing", { name: r.name, list: r.missing.join("、") }) : t("export_tpl_saved", { name: r.name });
+  } catch (err) { $("export-note").textContent = t("export_tpl_fail", { err: err.message }); }
+};
+$("export-tpl-clear").onclick = async () => {
+  try {
+    await api("/api/docx-template", { method: "DELETE" });
+    settings.docx_template = null;
+    showDocxTemplate();
+    $("export-note").textContent = "";
+  } catch (err) { $("export-note").textContent = t("export_tpl_fail", { err: err.message }); }
+};
 async function doExport(fmt) {
-  const buttons = [$("export-pdf"), $("export-epub"), $("export-adoc")];
+  const buttons = [$("export-pdf"), $("export-epub"), $("export-docx"), $("export-adoc")];
   buttons.forEach((b) => (b.disabled = true));
   $("export-note").textContent = "";
   let jobId = null;
@@ -1120,7 +1162,7 @@ async function doExport(fmt) {
     const title = (info.source_name || pid).replace(/\.pdf$/i, "");
     const adoc = await (await api(`/api/projects/${pid}/adoc`)).text();
     const fontPt = pdfFontPt();
-    let blob, ext = fmt, label = fmt === "adoc" ? "AsciiDoc" : fmt.toUpperCase();
+    let blob, ext = fmt, label = fmt === "adoc" ? "AsciiDoc" : fmt === "docx" ? t("docx_label") : fmt.toUpperCase();
     if (fmt === "adoc" && info.images > 0) { // the .adoc refers to images/…: ship both in a zip
       blob = await (await api(`/api/projects/${pid}/adoc-bundle`)).blob();
       ext = "zip"; label = t("export_adoc_zip");
@@ -1128,19 +1170,19 @@ async function doExport(fmt) {
     else {
       // ePUB: MathML; PDF: pictures of the formulas (MathJax SVG, turned into PNG by the server), the TeX source if MathJax is not available
       let math = null, chapters;
-      if (fmt === "pdf") {
+      if (fmt === "pdf" || fmt === "docx") {
         try {
           math = await exportMath(adoc, (i, n) => {
             if (wait.cancelled) throw new Cancel();
             wait.set(t("export_formulas", { i, n }), Math.round((i / n) * 100));
-          }, fontPt);
+          }, fmt === "docx" ? DOCX_FONT_PT : fontPt);
         } catch (err) {
           if (err instanceof Cancel) throw err;
           console.warn("formulas stay as TeX source in the PDF:", err);
         }
       }
       if (wait.cancelled) throw new Cancel();
-      chapters = exportChapters(adoc, title, fmt === "epub" ? "mathml" : math ? "img" : "text", math?.img);
+      chapters = exportChapters(adoc, title, fmt === "epub" ? "mathml" : math ? "img" : "text", math?.img, fmt === "docx");
       // the layout runs on the server as a job: ask how far it is, and it can be stopped
       jobId = (await (await api(`/api/projects/${pid}/export/${fmt}/start`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title, chapters, math: math?.svgs, font_pt: fontPt }),
@@ -1151,8 +1193,8 @@ async function doExport(fmt) {
         if (st.state === "cancelled") throw new Cancel();
         if (st.state === "error") throw new Error(st.error);
         if (st.state === "done") break;
-        const text = { pictures: "export_pictures", math: "export_math_pics", layout: "export_layout", finish: "export_finish" }[st.phase];
-        wait.set(text ? t(text, { pct: st.pct, pages: st.pages }) : t("export_working"), ["pictures", "math", "layout"].includes(st.phase) ? st.pct : null);
+        const text = { pictures: "export_pictures", math: "export_math_pics", layout: "export_layout", docx: "export_docx", finish: fmt === "docx" ? null : "export_finish" }[st.phase];
+        wait.set(text ? t(text, { pct: st.pct, pages: st.pages }) : t("export_working"), ["pictures", "math", "layout", "docx"].includes(st.phase) ? st.pct : null);
         await sleep(250);
       }
       blob = await (await api(`/api/export-jobs/${jobId}/file?fmt=${fmt}`)).blob();
@@ -1170,9 +1212,10 @@ async function doExport(fmt) {
 }
 $("export-pdf").onclick = () => doExport("pdf");
 $("export-epub").onclick = () => doExport("epub");
+$("export-docx").onclick = () => doExport("docx");
 $("export-adoc").onclick = () => doExport("adoc");
 $("export-images").onclick = async () => {
-  const buttons = [$("export-pdf"), $("export-epub"), $("export-adoc"), $("export-images"), $("export-math")];
+  const buttons = [$("export-pdf"), $("export-epub"), $("export-docx"), $("export-adoc"), $("export-images"), $("export-math")];
   buttons.forEach((b) => (b.disabled = true));
   $("export-note").textContent = "";
   const wait = exportWait(t("export_working"));
@@ -1252,9 +1295,18 @@ function loadMathJax() {
   });
   return mathjaxReady;
 }
+/** The TeX as MathJax gets it. The bundled MathJax has no boldsymbol extension (it would be fetched from a server), so
+ *  `\boldsymbol w` / `\boldsymbol{…}` become `\mathbfit{…}` (bold italic, as in the preview): without that the formula is drawn as a red error. */
+const mjTex = (tex) => tex.replace(/\\(?:boldsymbol|bm)\s*(\{|\\[A-Za-z]+|[^\s{\\])/g, (m, a) => (a === "{" ? "\\mathbfit{" : `\\mathbfit{${a}}`));
+/** MathJax draws what it cannot read as a red error box; such a formula is not used as a picture. */
+function mathSvg(MJ, tex, display) {
+  const out = MJ.tex2svg(mjTex(tex), { display });
+  if (out.querySelector('[data-mml-node="merror"]')) throw new Error("tex");
+  return out.querySelector("svg");
+}
 async function texToSvg(tex, display) {
   const MJ = await loadMathJax();
-  const svg = MJ.tex2svg(tex, { display }).querySelector("svg");
+  const svg = mathSvg(MJ, tex, display);
   svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
   for (const k of ["width", "height"]) { // "3.2ex" -> px (editors rarely understand ex)
     const m = /^([\d.]+)ex$/.exec(svg.getAttribute(k) || "");
@@ -1282,7 +1334,7 @@ async function exportMath(adoc, onProgress = null, fontPt = PDF_FONT_DEFAULT) {
     if (info.has(key)) continue;
     if (onProgress && i % 10 === 0) { onProgress(i + 1, found.length); await new Promise((r) => setTimeout(r)); } // keep the card moving
     try {
-      const svg = MJ.tex2svg(f.tex, { display: f.display }).querySelector("svg");
+      const svg = mathSvg(MJ, f.tex, f.display);
       svg.setAttribute("xmlns", "http://www.w3.org/2000/svg");
       const ex = (v) => parseFloat(v) || 0;
       const w = ex(svg.getAttribute("width")), va = ex((svg.getAttribute("style") || "").replace(/.*vertical-align:\s*(-?[\d.]+)ex.*/, "$1"));
@@ -1334,7 +1386,7 @@ async function pageFormulas() { // every formula of the saved translation, named
   return list;
 }
 $("export-math").onclick = async () => {
-  const buttons = [$("export-pdf"), $("export-epub"), $("export-adoc"), $("export-images"), $("export-math")];
+  const buttons = [$("export-pdf"), $("export-epub"), $("export-docx"), $("export-adoc"), $("export-images"), $("export-math")];
   buttons.forEach((b) => (b.disabled = true));
   const wait = exportWait(t("export_working"), () => {}); // (the loop below sees `wait.cancelled`)
   let waiting = true;

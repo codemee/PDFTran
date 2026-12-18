@@ -27,6 +27,7 @@ PDF ──extract──▶ 每頁段落 ──plan_pages──▶ 每頁 { own, 
 | `glossary.py` | 術語合併、鎖定、篩選相關術語、計算受影響頁 |
 | `adoc.py` | 組裝 `.adoc`、解析頁碼標記 |
 | `export.py` | 匯出：把前端送來的章節 XHTML 排成 PDF（PyMuPDF `Story`，內建 CJK 後備字型，標題→書籤，再用 `subset_fonts` 縮小字型）或 EPUB 3（zip：nav＋ncx，每章一檔） |
+| `docx_export.py` | Word 匯出：把同一份章節 XHTML 依旗標寫作範本的樣式名稱與文字標記寫成 `.docx`（python-docx；範本由使用者上傳，缺的樣式以簡易外觀補上）。詳見 [Word 匯出說明](word-export.md) |
 | `archive.py` | 專案封存：`pack` 把專案資料夾（`source.pdf`、`state.json`、`glossary.json`、`.adoc`）打成 zip；`unpack` 驗證後建立**新**專案（`state.json` 欄位與型別、PDF 頁數須等於記錄頁數、`running` 頁回到 `pending`、名稱重複加 `-2`、失敗不留殘檔）；`delete` 只刪 `projects/` 底下確實是專案的資料夾 |
 | `server.py` / `cli.py` | Web API 與命令列 |
 | `static/` | 前端（無 build 步驟；PDF.js 6.x、Asciidoctor.js 2.2.8 放在 `vendor/`；PDF.js 的解碼器 `vendor/pdfjs-wasm/`〔取自 pdfjs-dist 6.5.438 的 `wasm/`，含授權檔〕由 `getDocument({wasmUrl})` 指定，缺了它 JPEG 2000（`JPXDecode`）、JBIG2 的圖在原文側畫不出來，升級 PDF.js 時要一起換） |
@@ -181,6 +182,8 @@ AsciiDoc 註解行，任何渲染器都不會顯示：
 | `DELETE /api/projects/{id}` | 刪除專案資料夾；翻譯進行中回 409 |
 | `POST /api/projects/{id}/export/{pdf\|epub}` | body `{"title", "chapters": [{"title", "xhtml"}]}`；回傳檔案位元組。章節由前端用 Asciidoctor.js 轉成 HTML、依一級章節切開，再經 `XMLSerializer` 變成合法 XHTML（伺服器會驗證，不合法回 400）。桌面 App 取得檔案後由 `save_file`（pywebview 另存對話框）寫入 |
 | `POST /api/projects/{id}/export/{pdf\|epub}/start` | 同樣的 body；在背景開始匯出並回傳 `{"job"}`。body 可加 `font_pt`（PDF 內文字級，預設 12、限 8–20；標題與程式碼以 em 按比例跟著變，前端同時依它縮放公式圖；偏好存在 `settings.json` 的 `pdf_font_pt`，`null` 即預設值）。PDF 排版在子行程中進行（PyMuPDF 會握住 GIL，放在執行緒裡，進度與取消鈕要到排版結束才會有回應）。`GET /api/export-jobs/{job}` 回傳 `{state, phase, pct, pages}`（階段：pictures、math、layout、finish；排版進度 = Story 已排到的最後一個區塊 / 全部區塊），`GET .../file` 取檔（只能取一次），`POST .../cancel` 結束子行程 |
+| `POST /api/projects/{id}/export/docx`（與 `…/start`） | 同上，格式為 Word；`math` 與 PDF 一樣是公式 SVG。章節裡有 `pdftran-pN` 錨點（頁面把 `// @page N` 換成的）。階段名稱 `docx` |
+| `PUT /api/docx-template?name=x.docx`、`DELETE …` | 設定／移除 Word 範本（body 為 `.docx` 或 `.dotx` 的位元組）；存成資料夾的 `docx-template.docx`，名稱記在 `settings.json` 的 `docx_template`。回傳 `{name, missing}`（範本缺少的樣式）；舊版 `.dot`、非 Word 檔回 400 |
 | `POST /api/projects/{id}/upgrade`、`GET`、`POST .../upgrade/cancel` | 舊版建立的專案（摘要中 `legacy`）在背景重新找出圖片並回報進度（`{state, pct, changed}`）；取消則維持原狀，下次開啟再問。升級與匯出都以半透明進度卡片顯示，附進度條與取消鈕 |
 | `POST /api/models` | 這把金鑰可用的模型（Anthropic `models.list`）。body 的 `api_key` 若有就用它（儲存前先驗證新金鑰，**不會**因此儲存），否則用已存的；金鑰無效回 401、其他失敗回 502 |
 | `PUT /api/projects/{id}/glossary` | 儲存術語表，回傳 `stale` 頁號 |

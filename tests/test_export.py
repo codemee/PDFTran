@@ -89,7 +89,7 @@ def test_export_endpoint(sample_pdf, tmp_path, monkeypatch):
     assert zipfile.ZipFile(io.BytesIO(r.content)).testzip() is None
     r = c.post(f"/api/projects/{pid}/export/pdf", json=body)
     assert r.status_code == 200 and r.content.startswith(b"%PDF")
-    assert c.post(f"/api/projects/{pid}/export/docx", json=body).status_code == 404
+    assert c.post(f"/api/projects/{pid}/export/odt", json=body).status_code == 404
     assert c.post(f"/api/projects/{pid}/export/pdf", json={"chapters": []}).status_code == 400
     assert c.post("/api/projects/nope/export/pdf", json=body).status_code == 404
 
@@ -269,3 +269,23 @@ def test_export_request_carries_the_font_size_to_the_pdf(sample_pdf, tmp_path, m
     small = pymupdf.open("pdf", c.post(f"/api/projects/{pid}/export/pdf", json={**body, "font_pt": 9}).content).page_count
     large = pymupdf.open("pdf", c.post(f"/api/projects/{pid}/export/pdf", json={**body, "font_pt": 18}).content).page_count
     assert large > small
+
+
+def test_flatten_svg_viewports_puts_the_inner_svg_where_it_belongs():
+    """MathJax's tall brackets are pieces in inner <svg x y viewBox> elements; PyMuPDF draws them at the corner unless flattened."""
+    import pymupdf
+    from pdftran.export import flatten_svg_viewports
+
+    svg = ('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40">'
+           '<svg x="10" y="10" width="10" height="10" viewBox="5 5 5 5"><rect x="5" y="5" width="5" height="5" fill="black"/></svg></svg>')
+
+    def inked(text):
+        with pymupdf.open(stream=text.encode(), filetype="svg") as d:
+            a = d[0].get_pixmap(alpha=True).samples[3::4]
+        return [(i % 40, i // 40) for i, v in enumerate(a) if v]
+
+    cells = inked(flatten_svg_viewports(svg))
+    assert min(x for x, _ in cells) == 10 and min(y for _, y in cells) == 10
+    assert max(x for x, _ in cells) == 19 and max(y for _, y in cells) == 19  # 5 x 5 user units drawn 10 x 10 (the viewBox scale)
+    assert flatten_svg_viewports("<svg/>") == "<svg/>"
+    assert flatten_svg_viewports("<svg><svg") == "<svg><svg"  # unreadable: left alone

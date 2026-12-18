@@ -201,6 +201,7 @@
   <div class="export-choices">
     <button type="button" id="export-pdf"><strong>PDF</strong><span data-i18n="ex_pdf_d"></span></button>
     <button type="button" id="export-epub"><strong>ePUB</strong><span data-i18n="ex_epub_d"></span></button>
+    <button type="button" id="export-docx"><strong>Word</strong><span data-i18n="ex_docx_d"></span></button>
     <button type="button" id="export-adoc"><strong>AsciiDoc</strong><span data-i18n="ex_adoc_d"></span></button>
     <button type="button" id="export-images"><strong data-i18n="ex_img"></strong><span data-i18n="ex_img_d"></span></button>
     <button type="button" id="export-math"><strong data-i18n="ex_math"></strong><span data-i18n="ex_math_d"></span></button>
@@ -211,6 +212,14 @@
     <span data-i18n="export_font_unit"></span>
     <button type="button" id="export-font-default" data-i18n="export_font_default"></button>
     <small data-i18n="export_font_hint"></small>
+  </div>
+  <div class="export-tpl">
+    <span data-i18n="export_tpl"></span>
+    <b id="export-tpl-name"></b>
+    <button type="button" id="export-tpl-pick" data-i18n="export_tpl_pick"></button>
+    <button type="button" id="export-tpl-clear" data-i18n="export_tpl_clear"></button>
+    <input type="file" id="export-tpl-file" accept=".docx,.dotx" hidden>
+    <small data-i18n="export_tpl_hint"></small>
   </div>
   <small id="export-note"></small>
   <div class="dlg-actions">

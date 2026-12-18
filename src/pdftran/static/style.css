@@ -258,6 +258,9 @@ dialog h2 small { font-size: 12px; color: var(--mute); font-weight: normal; marg
 .export-font { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 8px; }
 .export-font input { width: 72px; }
 .export-font small { flex-basis: 100%; color: var(--mute); }
+.export-tpl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 2px 0 8px; }
+.export-tpl b { font-weight: 600; max-width: 22em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.export-tpl small { flex-basis: 100%; color: var(--mute); }
 #export-note { display: block; color: var(--mute); }
 #export-note:empty { display: none; }
 

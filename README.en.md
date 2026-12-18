@@ -18,7 +18,7 @@ Translate text-based PDFs into **Traditional Chinese AsciiDoc**, and review them
 | AsciiDoc output | Source pages are marked with `// @page N` comments, usable by any AsciiDoc tool |
 | Picture extraction | **Pictures in the PDF (photos, screenshots, illustrations) are extracted** and placed in the translation where they were in the original; preview, export and backups carry them along |
 | LaTeX formula preview | Maths (LaTeX) in the translation is **drawn as typeset formulas**, inline and display, offline |
-| Export | One click exports the translation as a **PDF with bookmarks and page numbers** (adjustable text size, 12 pt by default with a "Default" button; table headers repeat across pages; layout shows progress and can be cancelled), an **ePUB** that e-readers can reflow, or the raw **AsciiDoc** |
+| Export | One click exports the translation as a **PDF with bookmarks and page numbers** (adjustable text size, 12 pt by default with a "Default" button; table headers repeat across pages; layout shows progress and can be cancelled), an **ePUB** that e-readers can reflow, a **Word** file in the styles of a template (for layout), or the raw **AsciiDoc** |
 | Resume | Re-open later and continue from the first unfinished page |
 
 ## Install
@@ -294,7 +294,7 @@ The three buttons right of *Open PDF* in the top bar manage the **whole project*
 - The desktop app opens a "Save as" window for the export; browser mode just downloads.
 - Want a copy before removing? Press **Export project** first, and import it whenever you need it back.
 
-### 6. Export the translation (PDF / ePUB / AsciiDoc)
+### 6. Export the translation (PDF / ePUB / Word / AsciiDoc)
 
 Click the **down arrow** (Export) in the *translation* row and pick a format:
 
@@ -304,7 +304,10 @@ Click the **down arrow** (Export) in the *translation* row and pick a format:
 |---|---|---|
 | **PDF** | Printing, sharing, reading as is | A4; a title page, **bookmarks** (by heading level) and page numbers; the Chinese font is embedded, so it looks right on any device |
 | **ePUB** | Phones, e-readers | One file per top-level section (`==`), with a table of contents; the reader controls font and layout |
+| **Word** | Handing over to the layout people who use InDesign | A `.docx`; headings, text, code, captions and tables take the **styles of the template** (such as `0章名`, `6程式`, `7圖說`) and carry the marks the template asks for (`#程`, `#圖`, `#項`, `#框`, `!!!`); pictures and formulas are PNG |
 | **AsciiDoc** | Further work in other AsciiDoc tools (Asciidoctor, editors, version control) | The project's own `.adoc`, **keeping the `// @page N` markers**; the same content as at the moment of export. With pictures it becomes a `.zip` (the `.adoc` plus `images/`) |
+
+**Word template**: in the export window press "Choose…" next to "Word template" and pick the Flag manuscript template saved as `.docx` (or `.dotx`). An old `.dot` must be opened in Word and saved as `.docx` first. The choice is remembered; "Remove" goes back to the plain built-in styles. Styles the template lacks are listed when you choose it and are made plainly at export. The rules and the marks are in the [Word export notes](https://github.com/codemee/PDFTran/blob/main/docs/en/word-export.md).
 
 The `.adoc` normally lives in `%LOCALAPPDATA%\PDFTran\projects\<project>\<project>.adoc` (see *Output* below); this option just saves a copy wherever you like.
 

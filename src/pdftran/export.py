@@ -272,6 +272,32 @@ HD_ID, TB_ID, TL_ID, TH_LINE = "pdftran-hd", "pdftran-tb", "pdftran-tl", (0.6, 0
 BLOCK_ID = "pdftran-b"  # id prefix of the blocks (paragraphs, headings, ...): where Story is in the text tells how far the layout is
 MATH_NAME = re.compile(r"m\d{1,6}")
 PDF_MATH_ZOOM = 4.0  # formulas are drawn into the PDF as pictures at this many times their size, so they stay sharp
+SVG_NS = "http://www.w3.org/2000/svg"
+
+
+def flatten_svg_viewports(svg: str) -> str:
+    """The SVG of a formula with its inner `<svg x y width height viewBox>` elements turned into `<g transform>`.
+
+    MathJax builds a tall bracket from several pieces, each in such an inner `<svg>`. PyMuPDF's SVG reader does not place
+    them right (it ignores the viewBox offset and the scale), so the pieces of the bracket slide against each other: a gap
+    and a doubled line show up. (It does not cut at a viewBox or a clipPath either; the pieces fit without.)
+    Returns the text unchanged when there is nothing to do (or when it cannot be read)."""
+    if svg.count("<svg") < 2:
+        return svg
+    try:
+        from lxml import etree
+        root = etree.fromstring(svg.encode("utf-8"))
+        for el in [e for e in root.iter(f"{{{SVG_NS}}}svg") if e is not root and e.get("viewBox")]:
+            vx, vy, vw, vh = (float(v) for v in el.get("viewBox").replace(",", " ").split())
+            x, y = float(el.get("x", 0)), float(el.get("y", 0))
+            w, h = float(el.get("width", vw)), float(el.get("height", vh))
+            el.tag = f"{{{SVG_NS}}}g"
+            for k in ("x", "y", "width", "height", "viewBox", "preserveAspectRatio"):
+                el.attrib.pop(k, None)
+            el.set("transform", f"translate({x} {y}) scale({w / vw} {h / vh}) translate({-vx} {-vy})")
+        return etree.tostring(root, encoding="unicode")
+    except Exception:  # noqa: BLE001 - the formula is drawn as it was
+        return svg
 
 
 def build_pdf(title: str, chapters: list[Chapter], images_dir: Path | None = None, math: dict[str, str] | None = None,
@@ -345,7 +371,7 @@ def build_pdf(title: str, chapters: list[Chapter], images_dir: Path | None = Non
         if not (isinstance(name, str) and isinstance(svg, str) and MATH_NAME.fullmatch(name)) or f'src="math/{name}.svg"' not in body:
             continue
         try:  # the same way as the SVG figures: a PNG (with transparency) of the formula
-            with pymupdf.open(stream=svg.encode("utf-8"), filetype="svg") as doc:
+            with pymupdf.open(stream=flatten_svg_viewports(svg).encode("utf-8"), filetype="svg") as doc:
                 png = doc[0].get_pixmap(matrix=pymupdf.Matrix(PDF_MATH_ZOOM, PDF_MATH_ZOOM), alpha=True).tobytes("png")
         except Exception:  # noqa: BLE001 - one broken formula must not stop the export; its picture is simply left out
             body = re.sub(rf'<img\b[^>]*src="math/{name}\.svg"[^>]*/>', "", body)
