@@ -20,7 +20,7 @@ from .carry import body_size, find_tail, first_text
 from .extract import (
     Cancelled,
     IMAGE_MARK, LABEL_MAX_CHARS, Paragraph, _raw_page, caption_number, extract_pages, figure_labels,
-    normalize_caption_number, render_page_image, save_region,
+    check_has_text, normalize_caption_number, render_page_image, save_region,
 )
 from .translate import Translator, TranslationRequest
 
@@ -373,9 +373,12 @@ class Project:
         try:
             proj.pdf_path.write_bytes(pdf_bytes)
             with pymupdf.open(proj.pdf_path) as doc:
+                if doc.needs_pass:
+                    raise ValueError("PDF 有密碼保護，無法讀取")
                 count = len(doc)
-            if not count:
-                raise ValueError("PDF 沒有任何頁面")
+                if not count:
+                    raise ValueError("PDF 沒有任何頁面")
+                check_has_text(doc)
         except BaseException:
             shutil.rmtree(proj.dir, ignore_errors=True)
             raise

@@ -700,6 +700,31 @@ def _extract_images(doc: pymupdf.Document, images_dir: Path, raw: list[list[dict
     return result
 
 
+TEXT_CHECK_PAGES = 20  # pages looked at (spread over the document) to tell whether a PDF has text at all
+TEXT_CHECK_MIN_CHARS = 20  # a page with fewer letters than this counts as having no text
+SCAN_TINY_PIXELS = 2500  # px²: a picture smaller than this is a speck of a scan (a dot, a bit of a letter)
+SCAN_MIN_TINY_PER_PAGE = 5  # a document with at least this many per page (the median of the pages looked at) is a scan with its text recognised
+TEXT_CHECK_MIN_SHARE = 0.1  # fewer pages with text than this share of the pages looked at: not a PDF with text
+
+
+def check_has_text(doc: "pymupdf.Document") -> None:
+    """Raise ValueError when the PDF is made of pictures only (a scan without OCR): there is no text to translate.
+
+    Only a sample of the pages is looked at, so a big book is checked at once."""
+    n = len(doc)
+    step = max(1, n // TEXT_CHECK_PAGES)
+    sample = list(range(0, n, step))[:TEXT_CHECK_PAGES]
+    with_text = sum(1 for i in sample if len("".join(doc[i].get_text("text").split())) >= TEXT_CHECK_MIN_CHARS)
+    if with_text == 0 or with_text / len(sample) < TEXT_CHECK_MIN_SHARE:
+        raise ValueError("這份 PDF 沒有可抽取的文字（可能是掃描或純圖片的 PDF），目前無法翻譯")
+    # a scan whose text was recognised (OCR): the text is there, but every page is broken into dozens of tiny bitmaps (dots,
+    # dirt, bits of letters the recognition left out) that come out as figures in a mess, so it is refused as well
+    tiny = sorted(sum(1 for im in doc[i].get_image_info() if (im.get("width") or 0) * (im.get("height") or 0) < SCAN_TINY_PIXELS)
+                  for i in sample)
+    if tiny[len(tiny) // 2] >= SCAN_MIN_TINY_PER_PAGE:
+        raise ValueError("這份 PDF 是掃描檔（文字是辨識後疊在掃描圖上），目前無法正確翻譯")
+
+
 class Cancelled(Exception):
     """The caller's `checkpoint` asked to stop (the user cancelled opening the PDF)."""
 

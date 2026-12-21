@@ -66,6 +66,33 @@ export function confirmBox(message, { ok, okKey, cancel = t("cancel"), cancelKey
   });
 }
 
+/** Tell the user something that must not be missed (the status bar is easy to overlook): a message box with one OK button. */
+export function alertBox(message, { ok = t("ok"), okKey = "O" } = {}) {
+  return new Promise((resolve) => {
+    const dlg = makeDialog("confirm");
+    dlg.setAttribute("role", "alertdialog");
+    const msg = document.createElement("p");
+    msg.className = "pd-msg";
+    msg.textContent = message;
+    const actions = document.createElement("div");
+    actions.className = "dlg-actions";
+    const sep = document.createElement("span");
+    sep.className = "sep";
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "primary";
+    keyLabel(yes, ok, okKey);
+    yes.onclick = () => dlg.close("ok");
+    actions.append(sep, yes);
+    dlg.append(msg, actions);
+    dlg.setAttribute("aria-label", message.split("\n")[0]);
+    keysOf(dlg, false);
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(); });
+    dlg.showModal();
+    yes.focus();
+  });
+}
+
 /** Ask for one line of text; resolves the text, or null when cancelled. Alt + the letter presses a button (the field takes letters). */
 export function promptBox(label, value = "", { ok = t("ok"), okKey = "O", cancel = t("cancel"), cancelKey = "C" } = {}) {
   return new Promise((resolve) => {

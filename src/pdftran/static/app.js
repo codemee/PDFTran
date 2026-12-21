@@ -1,6 +1,6 @@
 import * as pdfjsLib from "./vendor/pdf.min.mjs";
 import { GEditor, normalize } from "./gedit.js";
-import { confirmBox, keyLabel, showMenu } from "./ui.js";
+import { alertBox, confirmBox, keyLabel, showMenu } from "./ui.js";
 pdfjsLib.GlobalWorkerOptions.workerSrc = "./vendor/pdf.worker.min.mjs";
 
 const $ = (id) => document.getElementById(id);
@@ -184,7 +184,11 @@ async function uploadPdf(f) {
     await refreshProjects(s.id);
     await openProject(s.id); // the PDF is on screen now; its text and pictures are still being read
     if (!s.preparing) say(t("opened", { name: f.name, n: s.pages.length }), "ok");
-  } catch (err) { say(err.message); } finally { done(); }
+  } catch (err) {
+    done();
+    say(err.message);
+    await alertBox(err.message); // a status-bar message is easy to miss: the PDF was refused, say so in a box
+  } finally { done(); }
 }
 
 // ---- project import / export / removal (the top bar). "Export project" is a whole-project backup (.zip with the
@@ -205,7 +209,11 @@ async function importProject(f) {
     await refreshProjects(s.id);
     await openProject(s.id);
     say(t("imported", { name: s.source_name, n: s.pages.length }), "ok");
-  } catch (err) { say(t("import_fail", { err: err.message })); } finally { done(); }
+  } catch (err) {
+    done();
+    say(t("import_fail", { err: err.message }));
+    await alertBox(t("import_fail", { err: err.message }));
+  } finally { done(); }
 }
 
 // ---- drag a PDF (a new project) or a project backup (.zip) into the window
@@ -991,6 +999,7 @@ async function stopPreparing(message, kind) { // leave a project that will not b
   await api(`/api/projects/${id}`, { method: "DELETE" }).catch(() => {});
   await refreshProjects();
   say(message, kind);
+  if (kind === "err") await alertBox(message);
 }
 $("prep-cancel").onclick = async () => {
   $("prep-cancel").disabled = true;
