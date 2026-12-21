@@ -396,7 +396,15 @@ The scheduler watches for newly created Pods...
 
 ## Limitations
 
-- **Text-based PDFs** only (scanned files need OCR first).
+- **Text-based PDFs** only. These files are refused when you open them, with a message box that says why:
+
+  | File | Why |
+  |---|---|
+  | An image-only PDF | No text layer, so nothing to translate |
+  | A **scan** (including one already OCR-ed, with a text layer) | Each page is made of many tiny bitmaps, so pictures and text come out in pieces; this can't be handled properly yet |
+  | A password-protected PDF | Its content can't be read |
+
+  For a scan, re-export it as a text-based PDF with another tool first.
 - Text inside images is not translated; a figure drawn only with horizontal / vertical lines and without a caption is not extracted (see *Pictures* above); complex multi-column layouts follow PyMuPDF's reading order.
 
 ## More docs
